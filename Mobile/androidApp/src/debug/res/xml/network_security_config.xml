@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Khusus debug: BE lokal jalan di http, dan alamatnya bisa 10.0.2.2,
+         localhost, atau IP laptop di jaringan (untuk HP asli). -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

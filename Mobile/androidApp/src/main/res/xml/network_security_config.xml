@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Build release hanya bicara ke API lewat https. Build debug memakai
+         versi di src/debug yang mengizinkan http ke BE lokal. -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

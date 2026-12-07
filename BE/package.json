@@ -1,0 +1,44 @@
+{
+  "name": "@balamwifi/be",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:seed": "node scripts/seed.js",
+    "dev:worker": "wrangler dev",
+    "cf:types": "wrangler types",
+    "d1:schema:local": "wrangler d1 execute balamwifi-prod --local --file=./db/schema.d1.sql",
+    "d1:schema:remote": "wrangler d1 execute balamwifi-prod --remote --file=./db/schema.d1.sql",
+    "d1:seed:local": "node scripts/seed.d1.js --local",
+    "d1:seed:remote": "node scripts/seed.d1.js --remote"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.7.0",
+    "google-auth-library": "^11.0.2",
+    "helmet": "^8.3.0",
+    "hono": "^4.13.5",
+    "pg": "^8.23.0",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.4.0",
+    "eslint": "^10.2.1",
+    "globals": "^17.5.0",
+    "supertest": "^7.2.2",
+    "vitest": "^4.1.9",
+    "wrangler": "^4.128.0"
+  }
+}

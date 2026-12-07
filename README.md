@@ -6,77 +6,89 @@ Production: <https://balamwifi.my.id>
 
 ## Table of Contents
 
+- [Struktur Repo](#struktur-repo)
 - [Tech Stack](#tech-stack)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
 - [Environment Variables](#environment-variables)
 - [Scripts](#scripts)
+- [Mobile (KMP)](#mobile-kmp)
 - [API](#api)
 - [Database](#database)
 - [Security Notes](#security-notes)
-- [Deploy](#deploy-cloudflare-workers--d1)
+- [Deploy](#deploy)
 - [Panduan Kerjasama](#panduan-kerjasama-branch--kolaborasi)
+
+## Struktur Repo
+
+```
+LampungWifi/
+├── FE/        Next.js (web). Semua request /api/* diteruskan ke BE.
+├── BE/        API Express + store (memori, PostgreSQL, atau D1).
+├── Mobile/    Aplikasi Kotlin Multiplatform (Android + iOS), memakai API BE.
+├── package.json        npm workspaces untuk FE dan BE
+└── docker-compose.yml  fe + be (+ postgres dengan profile "full")
+```
+
+FE dan BE hanya terhubung lewat HTTP (`API_SERVER_URL`), jadi keduanya bisa dijalankan dan di-deploy terpisah. Mobile memakai API yang sama.
 
 ## Tech Stack
 
-| Layer | Teknologi | Referensi |
+| Bagian | Teknologi | Lokasi |
 |---|---|---|
-| Frontend | Next.js 16 + React 19 | |
-| Production runtime | Cloudflare Workers + D1 (SQLite) via `@opennextjs/cloudflare` (monolitik) | `wrangler.jsonc:1`, `server/schema.d1.sql:1`, `server/d1.js:1` |
-| Worker API | Hono, standalone (keep `nodejs_compat`, D1 `env.DB`) | `worker/index.ts:1` |
-| Legacy API | Express, untuk local dev (`npm run dev:legacy`) | `server/index.js:64` |
-| Legacy database | PostgreSQL via `pg`, optional `DATABASE_URL` | `server/db.js:866` (dynamic import) |
-| Validation | Zod | |
-| Auth | Google ID token verification untuk community submissions dan reviews | |
-| Fallback | In-memory seed data bila `DATABASE_URL` tidak di-set | |
-
-Production vars: `CORS_ORIGIN`, `NEXT_PUBLIC_SITE_URL`.
+| FE | Next.js 16 + React 19, Leaflet, `@cloudflare/speedtest` | `FE/` |
+| BE | Express 5, Zod, Google ID token, rate limit, Helmet | `BE/src/index.js` |
+| Database | PostgreSQL via `pg` (`DATABASE_URL`), atau data contoh di memori bila kosong | `BE/src/db.js`, `BE/db/schema.sql` |
+| Worker API (opsional) | Hono + Cloudflare D1 | `BE/worker/index.ts`, `BE/wrangler.jsonc` |
+| Mobile | Kotlin Multiplatform, Compose Multiplatform, Ktor | `Mobile/` |
 
 ## Requirements
 
-- Node.js 22 or newer
-- npm
-- PostgreSQL database (hanya untuk mode legacy dengan data persisten)
+- Node.js 22 atau lebih baru, npm
+- PostgreSQL (opsional, hanya untuk data persisten)
+- Untuk Mobile: JDK 17+ (JDK bawaan Android Studio sudah cukup) dan Android SDK. Build iOS butuh macOS + Xcode.
 
 ## Quick Start
 
 ```bash
 npm install
-cp .env.example .env
+cp BE/.env.example BE/.env
+cp FE/.env.example FE/.env
 npm run dev
 ```
 
 | Service | URL |
 |---|---|
-| Frontend | `http://localhost:3000` |
-| API | `http://localhost:8787` |
+| FE (web) | `http://localhost:3000` |
+| BE (API) | `http://localhost:8787` |
 
-Untuk menjalankan dengan Cloudflare Workers + D1 lokal, lihat [Lokal D1](#lokal-d1).
+Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restart.
 
 ## Environment Variables
 
-```env
-PORT=8787
-CORS_ORIGIN=http://localhost:3000
-DATABASE_URL=postgresql://username:password@host.neon.tech/balamwifi?sslmode=require
-DB_SCHEMA_SYNC=true
-ADMIN_TOKEN=change-this-admin-token
-GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
-NEXT_PUBLIC_GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
-NEXT_PUBLIC_API_BASE=/api
-API_SERVER_URL=http://localhost:8787
-NEXT_IMAGE_REMOTE_HOSTS=i.ibb.co,images.unsplash.com,lh3.googleusercontent.com
-```
+**BE** (`BE/.env`):
 
 | Variable | Keterangan |
 |---|---|
-| `DATABASE_URL` | Optional untuk development. Tanpa ini, server memakai seed data di memori. |
-| `DB_SCHEMA_SYNC` | Set `false` di production setelah migrasi diterapkan, agar API server tidak menjalankan schema DDL dan metrics backfill di setiap startup. |
-| `ADMIN_TOKEN` | Melindungi endpoint moderasi. Di development, endpoint admin tetap terbuka jika kosong. Di production, kosong berarti akses admin dinonaktifkan dengan status `503`. |
-| `API_SERVER_URL` | Dipakai Next route handlers untuk mem-proxy request `/api/*` ke Express API server. |
-| `GOOGLE_CLIENT_ID` | Dipakai API untuk memverifikasi Google ID token. |
-| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Mengaktifkan prompt login di browser. Gunakan OAuth client ID yang sama kecuali memang sengaja dipisah. |
-| `NEXT_IMAGE_REMOTE_HOSTS` | Allowlist (dipisah koma) untuk optimasi remote `next/image`. Tambahkan host tepercaya sebelum menerima URL dari provider baru. |
+| `PORT` | Port API, default `8787`. |
+| `CORS_ORIGIN` | Origin yang diizinkan (dipisah koma). Wajib di production. |
+| `DATABASE_URL` | Opsional. Tanpa ini, BE memakai data contoh di memori. |
+| `DB_SCHEMA_SYNC` | Set `false` di production setelah migrasi diterapkan. |
+| `ADMIN_TOKEN` | Melindungi endpoint moderasi. Kosong di development = admin terbuka; kosong di production = admin nonaktif (`503`). |
+| `SESSION_SECRET` | Kunci tanda tangan cookie session. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Login Google. |
+| `NEXT_PUBLIC_SITE_URL` | Alamat web, dipakai untuk redirect OAuth. |
+| `SPEEDTEST_MAX_DISTANCE_M` | Jarak maksimal dari lokasi untuk speedtest. |
+
+**FE** (`FE/.env`):
+
+| Variable | Keterangan |
+|---|---|
+| `API_SERVER_URL` | Alamat BE yang dipanggil server Next (proxy `/api/*`, SSR, sitemap). |
+| `NEXT_PUBLIC_API_BASE` | Base path API di browser, default `/api`. |
+| `NEXT_PUBLIC_SITE_URL` | Alamat web untuk metadata dan sitemap. |
+| `NEXT_IMAGE_REMOTE_HOSTS` | Allowlist host gambar `next/image` (dipisah koma). |
+| `NEXT_PUBLIC_SPEEDTEST_MAX_DISTANCE_M` | Jarak speedtest yang ditampilkan di UI. |
 
 Autentikasi admin memakai header:
 
@@ -86,19 +98,29 @@ Authorization: Bearer change-this-admin-token
 
 ## Scripts
 
+Dari root repo:
+
 | Perintah | Fungsi |
 |---|---|
-| `npm run dev` | Jalankan API dan Next dev server |
-| `npm run dev:client` | Jalankan Next saja |
-| `npm run dev:api` | Jalankan API saja |
-| `npm run dev:server` | Alias untuk `dev:api` |
-| `npm run build` | Build Next app |
-| `npm run preview` | Start built Next app dan API |
-| `npm run start` | Start built Next app dan API |
-| `npm run start:next` | Start built Next app saja |
-| `npm run start:api` | Start API saja |
-| `npm run db:seed` | Seed data PostgreSQL |
-| `npm run lint` | Jalankan ESLint |
+| `npm run dev` | Jalankan BE (8787) dan FE (3000) bersamaan |
+| `npm run dev:fe` / `npm run dev:be` | Jalankan salah satunya saja |
+| `npm run build` | Build FE |
+| `npm run start` | Start BE dan FE hasil build |
+| `npm run lint` | ESLint di FE dan BE |
+| `npm run test` | Vitest di FE dan BE |
+| `npm run db:seed` | Seed PostgreSQL |
+| `npm run mobile:build` | Build APK debug Android (Windows) |
+| `npm run mobile:install` | Pasang APK debug ke emulator/HP yang terhubung (Windows) |
+
+Script per folder ada di `FE/package.json` dan `BE/package.json` (contoh: `npm run d1:seed:local -w BE`).
+
+## Mobile (KMP)
+
+Detail lengkap ada di [Mobile/README.md](Mobile/README.md). Ringkasnya:
+
+1. Jalankan BE: `npm run dev:be`.
+2. Buka folder `Mobile/` di Android Studio, lalu Run `androidApp` ke emulator. Emulator memanggil BE lewat `http://10.0.2.2:8787`.
+3. Untuk HP asli, isi `balamwifi.apiBaseUrl=http://<IP-laptop>:8787` di `Mobile/local.properties`.
 
 ## API
 
@@ -128,7 +150,7 @@ Authorization: Bearer change-this-admin-token
 
 ## Database
 
-Schema ada di `server/schema.sql` dan diterapkan saat PostgreSQL store diinisialisasi. Metrik rating tempat disimpan di `place_metrics` dan diperbarui secara incremental untuk tempat yang berubah setelah penulisan review atau submission.
+Schema ada di `BE/db/schema.sql` dan diterapkan saat PostgreSQL store diinisialisasi. Metrik rating tempat disimpan di `place_metrics` dan diperbarui secara incremental untuk tempat yang berubah setelah penulisan review atau submission.
 
 Seed data:
 
@@ -144,48 +166,20 @@ npm run db:seed
 - Jangan deploy moderasi admin tanpa `ADMIN_TOKEN`.
 - Set `CORS_ORIGIN` di production. Tanpa ini, production menolak semua browser origin secara default.
 
-## Deploy (Cloudflare Workers + D1)
+## Deploy
 
-Opsi A, monolitik. Domain production: `https://balamwifi.my.id` (vars di `wrangler.jsonc:18`, `CORS_ORIGIN=https://balamwifi.my.id,https://www.balamwifi.my.id`).
-
-### Lokal D1
+Cara paling sederhana adalah Docker Compose dari root repo:
 
 ```bash
-npm install
-cp .env.example .env          # isi ADMIN_TOKEN, GOOGLE_CLIENT_ID/SECRET
-# .dev.vars otomatis di-copy dari .env (untuk wrangler dev lokal)
-npm run d1:schema:local       # wrangler d1 execute --local --file=./server/schema.d1.sql
-npm run d1:seed:local         # seed 9 places / 8 reviews ke D1 lokal
-npm run dev:worker            # opennextjs-cloudflare dev (Workers + D1 lokal, http://localhost:8787)
-# atau legacy: npm run dev:legacy  (Express 8787 + Next 3000, pakai pg/DATABASE_URL)
+docker compose up --build            # fe (3000) + be (8787)
+docker compose --profile full up     # tambah PostgreSQL lokal
 ```
 
-- Proxy di `app/api/[...path]/route.js:27` otomatis memakai D1 langsung di Workers (`getCloudflareContext` lalu `createStore(env.DB)`), dan fallback ke `API_SERVER_URL=http://localhost:8787` untuk `npm run dev:legacy`.
-- Hono API standalone di `worker/index.ts:1` (keep `nodejs_compat`) berguna untuk tes D1 langsung tanpa Next.
+FE dan BE juga bisa di-deploy terpisah: jalankan BE di mana saja yang bisa menjalankan Node, lalu arahkan `API_SERVER_URL` di FE ke alamat BE tersebut, dan isi `CORS_ORIGIN` di BE dengan domain FE.
 
-### Produksi
+Setelah domain berubah, perbarui Authorized redirect di Google Cloud Console: `https://<domain>/api/auth/google/callback`.
 
-```bash
-npx wrangler d1 create balamwifi-prod --location apac   # catat database_id, update wrangler.jsonc
-npx wrangler secret put ADMIN_TOKEN
-npx wrangler secret put SESSION_SECRET
-npx wrangler secret put GOOGLE_CLIENT_ID
-npx wrangler secret put GOOGLE_CLIENT_SECRET
-# NEXT_PUBLIC_* diisi di wrangler.jsonc vars
-npm run d1:schema:remote
-npm run d1:seed:remote    # optional, untuk first deploy
-npm run build:worker      # opennextjs-cloudflare build (patched symlink junction untuk Windows)
-npm run deploy            # opennextjs-cloudflare deploy ke https://balamwifi.my.id
-```
-
-Setelah deploy:
-
-1. Set custom domain di Cloudflare Dashboard: **Workers → balamwifi → Custom Domain → `balamwifi.my.id`**.
-2. Update Google Cloud Console dengan Authorized redirect: `https://balamwifi.my.id/api/auth/google/callback`.
-
-### Legacy (Neon Postgres)
-
-Untuk Neon PostgreSQL, gunakan pooled connection string di `DATABASE_URL`, lalu jalankan `npm run dev:legacy` dan `npm run db:seed`.
+> Deploy Cloudflare Workers (OpenNext) sudah dilepas dari FE. File `BE/wrangler.jsonc` dan `BE/worker/` tetap disimpan untuk menjalankan API sebagai Worker + D1 bila dibutuhkan (`npm run dev:worker -w BE`).
 
 ## Panduan Kerjasama (Branch & Kolaborasi)
 
