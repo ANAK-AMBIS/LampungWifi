@@ -2435,7 +2435,7 @@
 
 .footer__main {
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 140px 140px;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) 140px 140px;
     gap: 20px 32px;
     align-items: start;
 }
