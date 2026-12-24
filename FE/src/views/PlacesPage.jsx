@@ -15,7 +15,6 @@ import {
   InfoBanner,
   LoadingGrid,
   PlaceCard,
-  StatusPill,
 } from "../components/ui";
 import { FilterSelect } from "../components/FilterSelect";
 
@@ -59,17 +58,18 @@ export function PlacesPage({
   const [filters, setFilters] = useState(initialFilters);
   const [state, setState] = useState(initialState);
   const [showFilters, setShowFilters] = useState(false);
-  const [openSelect, setOpenSelect] = useState("");
   const [fetchId, setFetchId] = useState(0);
   const isFirstRender = useRef(true);
 
-  const hasAdvancedFilters =
-    filters.category !== "all" ||
-    filters.accessType !== "all" ||
-    filters.speed !== "all" ||
-    filters.outlets ||
-    filters.open24 ||
-    !filters.wifi;
+  const activeFilters = [
+    filters.q && { key: "q", label: `Kata kunci: ${filters.q}` },
+    filters.category !== "all" && { key: "category", label: localizeLabel(filters.category) },
+    filters.accessType !== "all" && { key: "accessType", label: localizeLabel(filters.accessType) },
+    filters.speed !== "all" && { key: "speed", label: localizeSpeed(filters.speed) },
+    filters.outlets && { key: "outlets", label: "Colokan" },
+    filters.open24 && { key: "open24", label: "24 jam" },
+    !filters.wifi && { key: "wifi", label: "Termasuk tanpa WiFi" },
+  ].filter(Boolean);
 
   const offset = filters.offset ?? 0;
   const pageSize = 12;
@@ -130,10 +130,18 @@ export function PlacesPage({
     };
   }, [fetchId, filters, offset]);
 
+  function updateFilters(nextFilters) {
+    const qs = buildQueryString(nextFilters);
+    router.replace(`/places${qs ? `?${qs}` : ""}`, { scroll: false });
+    setFilters(nextFilters);
+    setFetchId((id) => id + 1);
+    setShowFilters(false);
+  }
+
   function applyFilters(event) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
-    const nextFilters = {
+    updateFilters({
       ...filters,
       category: String(formData.get("category") ?? "all"),
       accessType: String(formData.get("accessType") ?? "all"),
@@ -142,19 +150,15 @@ export function PlacesPage({
       outlets: formData.get("outlets") === "on",
       open24: formData.get("open24") === "on",
       offset: 0,
-    };
-    const qs = buildQueryString(nextFilters);
-    router.replace(`/places${qs ? `?${qs}` : ""}`, { scroll: false });
-    setFilters(nextFilters);
-    setFetchId((id) => id + 1);
-    setShowFilters(false);
+    });
+  }
+
+  function removeFilter(key) {
+    updateFilters({ ...filters, [key]: defaultFilters[key], offset: 0 });
   }
 
   function resetFilters() {
-    router.replace("/places", { scroll: false });
-    setFilters({ ...defaultFilters });
-    setFetchId((id) => id + 1);
-    setShowFilters(false);
+    updateFilters({ ...defaultFilters });
   }
 
   function goToPage(direction) {
@@ -167,167 +171,99 @@ export function PlacesPage({
     setFetchId((id) => id + 1);
   }
 
-  function toggleSelect(name) {
-    setOpenSelect((current) => (current === name ? "" : name));
-  }
-
   return (
     <main className="page page--list">
       <section className="section section--list">
-        <div className="section-header" style={{ marginBottom: "24px" }}>
+        <div className="section-header">
           <div>
-            <span className="eyebrow">Direktori WiFi</span>
-            <h1>{filters.q ? `Pencarian: ${filters.q}` : "Temukan WiFi Terbaik"}</h1>
-            <p>
-              {filters.q
-                ? `Menampilkan tempat WiFi publik di Bandar Lampung yang cocok dengan kata kunci "${filters.q}".`
-                : "Jelajahi dan filter WiFi publik di Bandar Lampung berdasarkan kecepatan, colokan, dan operasional."}
-            </p>
+            <h1>{filters.q ? `Hasil untuk “${filters.q}”` : "Temukan tempat WiFi"}</h1>
+            <p>Bandingkan kecepatan, fasilitas, dan jam buka tempat WiFi publik di Bandar Lampung.</p>
           </div>
         </div>
 
-        {/* Results header */}
         <div className="places-header">
-          <p className="results-count">
-            {state.loading ? "Memuat..." : `${state.total} tempat cocok`}
+          <p className="results-count" role="status">
+            {state.loading ? "Memuat..." : `${state.total} tempat ditemukan`}
           </p>
           <button
             type="button"
-            className={`button button--ghost button--small places-filter-toggle${showFilters ? " places-filter-toggle--active" : ""}`}
+            className="button button--small places-filter-toggle"
+            aria-expanded={showFilters}
+            aria-controls="filter-tempat"
             onClick={() => setShowFilters((c) => !c)}
           >
-            {showFilters
-              ? "Tutup filter"
-              : hasAdvancedFilters
-                ? "Filter aktif"
-                : "Filter"}
+            <i className="hgi-stroke hgi-filter-horizontal" aria-hidden="true" />
+            {showFilters ? "Tutup filter" : activeFilters.length ? `Filter (${activeFilters.length})` : "Filter"}
           </button>
         </div>
 
-        {/* Active filter pills */}
-        <div className="active-filters">
-          {filters.speed !== "all" ? (
-            <StatusPill tone="info">{localizeSpeed(filters.speed)}</StatusPill>
-          ) : null}
-          {filters.outlets ? (
-            <StatusPill tone="success">Colokan</StatusPill>
-          ) : null}
-          {filters.open24 ? <StatusPill tone="warning">24/7</StatusPill> : null}
-          {filters.category !== "all" ? (
-            <StatusPill tone="muted">
-              {localizeLabel(filters.category)}
-            </StatusPill>
-          ) : null}
-          {filters.accessType !== "all" ? (
-            <StatusPill tone="muted">
-              {localizeLabel(filters.accessType)}
-            </StatusPill>
-          ) : null}
-        </div>
+        {activeFilters.length ? (
+          <div className="active-filters">
+            {activeFilters.map(({ key, label }) => (
+              <button key={key} type="button" className="filter-tag" aria-label={`Hapus filter ${label}`} onClick={() => removeFilter(key)}>
+                {label}
+                <i className="hgi-stroke hgi-cancel-01" aria-hidden="true" />
+              </button>
+            ))}
+            <button type="button" className="filter-tag filter-tag--clear" onClick={resetFilters}>
+              Hapus semua
+            </button>
+          </div>
+        ) : null}
 
-        {/* Two-column layout */}
-        <div
-          className={`places-layout${showFilters ? " places-layout--with-filters" : ""}`}
-        >
-          {/* Filter sidebar */}
+        <div className="places-layout">
           <aside
+            id="filter-tempat"
             className={`places-filters${showFilters ? " places-filters--open" : ""}`}
           >
             <div className="filter-panel">
-              <div className="places-filters__header">
-                <h2>Filter</h2>
-                <button
-                  type="button"
-                  className="button button--ghost button--small places-filters__close"
-                  onClick={() => setShowFilters(false)}
-                >
-                  ✕
-                </button>
-              </div>
-              <form className="filter-form" onSubmit={applyFilters}>
+              <h2>Filter</h2>
+              {/* key: isi formulir ikut kembali saat filter dihapus dari luar. */}
+              <form key={buildQueryString({ ...filters, offset: 0 })} className="filter-form" onSubmit={applyFilters}>
                 <FilterSelect
                   label="Kategori"
                   name="category"
                   defaultValue={filters.category}
-                  open={openSelect === "category"}
-                  onOpen={(next) =>
-                    next ? toggleSelect("category") : setOpenSelect("")
-                  }
                   options={[
                     { value: "all", label: "Semua kategori" },
-                    ...categoryOptions.map((item) => ({
-                      value: item,
-                      label: localizeLabel(item),
-                    })),
+                    ...categoryOptions.map((item) => ({ value: item, label: localizeLabel(item) })),
                   ]}
                 />
                 <FilterSelect
                   label="Jenis akses"
                   name="accessType"
                   defaultValue={filters.accessType}
-                  open={openSelect === "accessType"}
-                  onOpen={(next) =>
-                    next ? toggleSelect("accessType") : setOpenSelect("")
-                  }
                   options={[
                     { value: "all", label: "Semua akses" },
-                    ...accessTypeOptions.map((item) => ({
-                      value: item,
-                      label: localizeLabel(item),
-                    })),
+                    ...accessTypeOptions.map((item) => ({ value: item, label: localizeLabel(item) })),
                   ]}
                 />
                 <FilterSelect
                   label="Kecepatan"
                   name="speed"
                   defaultValue={filters.speed}
-                  open={openSelect === "speed"}
-                  onOpen={(next) =>
-                    next ? toggleSelect("speed") : setOpenSelect("")
-                  }
                   options={[
-                    { value: "all", label: "Semua level" },
+                    { value: "all", label: "Semua kecepatan" },
                     { value: "steady", label: "Stabil (20+ Mbps)" },
                     { value: "fast", label: "Cepat (50+ Mbps)" },
                     { value: "ultra", label: "Sangat cepat (100+ Mbps)" },
                   ]}
                 />
-
-                <label className="checkbox-field filter-field--check">
-                  <input
-                    type="checkbox"
-                    name="wifi"
-                    defaultChecked={filters.wifi}
-                  />
-                  <span>WiFi tersedia</span>
+                <label className="checkbox-field">
+                  <input type="checkbox" name="outlets" defaultChecked={filters.outlets} />
+                  <span>Ada colokan listrik</span>
                 </label>
-                <label className="checkbox-field filter-field--check">
-                  <input
-                    type="checkbox"
-                    name="outlets"
-                    defaultChecked={filters.outlets}
-                  />
-                  <span>Colokan listrik</span>
-                </label>
-                <label className="checkbox-field filter-field--check">
-                  <input
-                    type="checkbox"
-                    name="open24"
-                    defaultChecked={filters.open24}
-                  />
+                <label className="checkbox-field">
+                  <input type="checkbox" name="open24" defaultChecked={filters.open24} />
                   <span>Buka 24 jam</span>
                 </label>
-
+                <label className="checkbox-field">
+                  <input type="checkbox" name="wifi" defaultChecked={filters.wifi} />
+                  <span>Hanya yang WiFi-nya aktif</span>
+                </label>
                 <div className="filter-form__actions">
                   <button type="submit" className="button button--primary">
                     Terapkan
-                  </button>
-                  <button
-                    type="button"
-                    className="button button--ghost"
-                    onClick={resetFilters}
-                  >
-                    Atur ulang
                   </button>
                 </div>
               </form>
@@ -341,21 +277,28 @@ export function PlacesPage({
             ) : null}
             {state.loading ? (
               <LoadingGrid />
-            ) : state.items.length ? (
+            ) : state.error ? null : state.items.length ? (
               <div className="place-grid">
                 {state.items.map((place) => (
-                  <PlaceCard key={place.id} place={place} showBadge={false} />
+                  <PlaceCard key={place.id} place={place} />
                 ))}
               </div>
             ) : (
               <EmptyState
-                title="Tidak ada tempat yang cocok."
-                description="Longgarkan filter atau kirim tempat baru lewat formulir komunitas."
+                title="Tidak ada tempat yang cocok"
+                description="Coba hapus sebagian filter, atau tambahkan tempat yang kamu tahu."
+                action={
+                  activeFilters.length ? (
+                    <button type="button" className="button button--primary" onClick={resetFilters}>
+                      Hapus semua filter
+                    </button>
+                  ) : null
+                }
               />
             )}
 
             {totalPages > 1 ? (
-              <nav className="pagination">
+              <nav className="pagination" aria-label="Halaman">
                 <button
                   type="button"
                   className="button button--ghost button--small"
