@@ -145,7 +145,7 @@ Detail lengkap ada di [Mobile/README.md](Mobile/README.md). Ringkasnya:
 | `outlets` | `true` atau `false` |
 | `open24` | `true` atau `false` |
 | `wifi` | `true` atau `false` |
-| `status` | `approved`, `pending`, `rejected`, atau `all` |
+| `status` | `approved`, `pending`, `rejected`, atau `all`. Selain `approved` hanya berlaku untuk admin |
 | `limit` | 1 sampai 100, default 100 |
 
 ## Database
@@ -162,7 +162,8 @@ npm run db:seed
 
 - Hanya daftarkan WiFi publik atau akses yang disetujui pemiliknya.
 - Entri dengan password wajib menyertakan bukti sumber sebelum disetujui.
-- `POST /api/places` dan `POST /api/reviews` membutuhkan Google ID token valid di `Authorization: Bearer <token>`.
+- `POST /api/places` dan `POST /api/reviews` membutuhkan cookie session, yang didapat setelah login lewat `/api/auth/google`.
+- Endpoint publik tidak mengirim email, hash IP, atau koordinat pengguna. Kolom pribadi baru wajib ditambahkan ke `BE/src/publicView.js`.
 - Jangan deploy moderasi admin tanpa `ADMIN_TOKEN`.
 - Set `CORS_ORIGIN` di production. Tanpa ini, production menolak semua browser origin secara default.
 
@@ -179,7 +180,7 @@ FE dan BE juga bisa di-deploy terpisah: jalankan BE di mana saja yang bisa menja
 
 Setelah domain berubah, perbarui Authorized redirect di Google Cloud Console: `https://<domain>/api/auth/google/callback`.
 
-> Deploy Cloudflare Workers (OpenNext) sudah dilepas dari FE. File `BE/wrangler.jsonc` dan `BE/worker/` tetap disimpan untuk menjalankan API sebagai Worker + D1 bila dibutuhkan (`npm run dev:worker -w BE`).
+> Deploy Cloudflare Workers (OpenNext) sudah dilepas dari FE. File `BE/wrangler.jsonc` dan `BE/worker/` tetap disimpan untuk menjalankan API sebagai Worker + D1 bila dibutuhkan (`npm run dev:worker -w BE`). Worker belum punya rute login Google dan butuh `SESSION_SECRET` yang sama dengan server Express.
 
 ## Panduan Kerjasama (Branch & Kolaborasi)
 

@@ -5,6 +5,8 @@ import { secureHeaders } from "hono/secure-headers";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { createStore } from "../src/db.js";
+import { publicPlaceDetail, publicPlaceSummary, publicSpeedTests, stripPrivate } from "../src/publicView.js";
+import { readSessionToken, safeEqual } from "../src/session.js";
 
 // Env type for D1 + vars
 type Env = {
@@ -121,27 +123,11 @@ function parseOffset(value: unknown, defaultValue=0) {
   return Math.trunc(parsed);
 }
 
-// ── session helpers (node:crypto, keep nodejs_compat) ──
-function getSessionSecret(env: Env) {
-  return env.SESSION_SECRET?.trim() || `${env.GOOGLE_CLIENT_ID ?? env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "balamwifi"}.${env.ADMIN_TOKEN ?? "session"}`;
-}
-function createSession(env: Env, user: { name: string; email: string; picture?: string; role?: string; isTrusted?: boolean }) {
-  const secret = getSessionSecret(env);
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub: user.email, name: user.name, email: user.email, picture: user.picture ?? "", role: user.role ?? "member", isTrusted: user.role === "admin" ? false : Boolean(user.isTrusted), iat: Math.floor(Date.now()/1000) })).toString("base64url");
-  const signature = crypto.createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
-  return `${header}.${payload}.${signature}`;
-}
+// ── session helpers ──
+// Tanpa SESSION_SECRET semua session ditolak, supaya tidak bisa dipalsukan.
 function readSession(env: Env, cookieHeader: string | undefined) {
-  const token = cookieHeader ? (cookieHeader.match(/(?:^|;\s*)session=([^;]+)/)?.[1] ?? "") : "";
-  if (!token) return null;
-  const parts = token.split(".");
-  if (parts.length!==3) return null;
-  const [header, payload, signature] = parts;
-  const secret = getSessionSecret(env);
-  const expected = crypto.createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
-  if (signature !== expected) return null;
-  try { return JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { return null; }
+  const token = cookieHeader?.match(/(?:^|;\s*)session=([^;]+)/)?.[1];
+  return readSessionToken(env.SESSION_SECRET?.trim(), token);
 }
 
 // ── middleware ──
@@ -166,6 +152,8 @@ app.use(async (c, next) => {
     c.header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With");
     return c.body(null, 204);
   }
+  // Respons bisa berbeda per pengguna, jadi tidak boleh disimpan cache bersama.
+  c.header("Cache-Control", "private, no-store");
   await next();
 });
 
@@ -199,6 +187,20 @@ function getIsAuthenticated(c: { req: { header: (k:string)=>string|undefined }, 
   return Boolean(sess);
 }
 
+function hasAdminToken(c: { env: Env; req: { header: (k:string)=>string|undefined } }) {
+  const adminToken = c.env.ADMIN_TOKEN?.trim() || process.env.ADMIN_TOKEN?.trim();
+  if (!adminToken) return false;
+  const authHeader = c.req.header("authorization") ?? "";
+  const headerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  return safeEqual(getCookie(c, "admin_session") || headerToken, adminToken);
+}
+// Tempat yang belum disetujui hanya boleh dilihat admin.
+async function findVisiblePlace(c, store, placeId: number) {
+  const place = await store.getPlaceById(placeId, { isAuthenticated: getIsAuthenticated(c) });
+  if (!place) return null;
+  return place.status === "approved" || hasAdminToken(c) ? place : null;
+}
+
 // ── routes ──
 app.get("/api/health", async (c) => {
   const store = await getStore(c);
@@ -220,7 +222,7 @@ app.post("/api/admin/login", async (c) => {
   const adminToken = env.ADMIN_TOKEN?.trim() ?? process.env.ADMIN_TOKEN?.trim() ?? "";
   if (!adminToken) return c.json({ error: "Admin access is not configured" }, 503);
   const body = await c.req.json().catch(()=> ({})) as { token?: string };
-  if (!body.token || body.token !== adminToken) return c.json({ error: "Invalid admin token" }, 401);
+  if (!body.token || !safeEqual(body.token, adminToken)) return c.json({ error: "Invalid admin token" }, 401);
   const isProd = env.NEXT_PUBLIC_SITE_URL?.includes("balamwifi.my.id");
   setCookie(c, "admin_session", body.token, { httpOnly: true, secure: Boolean(isProd), sameSite: "Lax", maxAge: 24*60*60, path: "/" });
   return c.json({ message: "Admin session created" });
@@ -236,22 +238,22 @@ app.get("/api/places", async (c) => {
     outlets: parseBoolean(url.searchParams.get("outlets") ?? undefined),
     open24: parseBoolean(url.searchParams.get("open24") ?? undefined),
     wifiAvailable: parseBoolean(url.searchParams.get("wifi") ?? "true", true),
-    status: url.searchParams.get("status") ?? undefined,
+    status: hasAdminToken(c) ? (url.searchParams.get("status") ?? undefined) : "approved",
     limit: parseLimit(url.searchParams.get("limit") ?? undefined),
     offset: parseOffset(url.searchParams.get("offset") ?? undefined),
   };
   const store = await getStore(c);
   const result = await store.listPlaces(filters);
-  return c.json({ data: result.places, meta: { source: store.mode, count: result.places.length, total: result.total } });
+  return c.json({ data: result.places.map((place) => publicPlaceSummary(place, { isAuthenticated: getIsAuthenticated(c) })), meta: { source: store.mode, count: result.places.length, total: result.total } });
 });
 
 app.get("/api/places/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const isAuth = getIsAuthenticated(c);
   const store = await getStore(c);
-  const place = await store.getPlaceById(id, { isAuthenticated: isAuth });
+  const place = await findVisiblePlace(c, store, id);
   if (!place) return c.json({ error: "Place not found" }, 404);
-  return c.json({ data: place, meta: { source: store.mode } });
+  return c.json({ data: publicPlaceDetail(place, { isAuthenticated: isAuth }), meta: { source: store.mode } });
 });
 
 app.get("/api/places/:id/wifi", async (c) => {
@@ -259,11 +261,11 @@ app.get("/api/places/:id/wifi", async (c) => {
   const store = await getStore(c);
   const isAuth = getIsAuthenticated(c);
   // verify place exists
-  const place = await store.getPlaceById(placeId, { isAuthenticated: isAuth });
+  const place = await findVisiblePlace(c, store, placeId);
   if (!place) return c.json({ error: "Place not found" }, 404);
   const url = new URL(c.req.url);
   const result = await store.listWifiCredentials(placeId, { isAuthenticated: isAuth, limit: parseLimit(url.searchParams.get("limit") ?? undefined, 50), offset: parseOffset(url.searchParams.get("offset") ?? undefined, 0) });
-  return c.json({ data: result.data, meta: { source: store.mode, total: result.total } });
+  return c.json({ data: stripPrivate(result.data), meta: { source: store.mode, total: result.total } });
 });
 
 app.post("/api/places/:id/wifi", async (c) => {
@@ -276,7 +278,7 @@ app.post("/api/places/:id/wifi", async (c) => {
   const store = await getStore(c);
   try {
     const cred = await store.createWifiCredential({ placeId, ssid: parsed.ssid, password: parsed.password, band: parsed.band, passwordSource: parsed.passwordSource, submittedByName: sess.name, submittedByEmail: sess.email });
-    return c.json({ data: cred, message: "WiFi submitted for moderation" }, 201);
+    return c.json({ data: stripPrivate(cred), message: "WiFi submitted for moderation" }, 201);
   } catch (e) { const msg = (e as Error).message; return c.json({ error: msg }, 400); }
 });
 
@@ -290,7 +292,7 @@ app.post("/api/wifi/:credId/ratings", async (c) => {
   const store = await getStore(c);
   try {
     const rating = await store.rateWifiCredential(parsed.credentialId, { raterName: sess.name, raterEmail: sess.email, rating: parsed.rating, comment: parsed.comment });
-    return c.json({ data: rating, message: "Rating published" }, 201);
+    return c.json({ data: stripPrivate(rating), message: "Rating published" }, 201);
   } catch (e) {
     const msg = (e as Error).message;
     if (msg.includes("sudah memberi rating")) return c.json({ error: msg }, 409);
@@ -303,11 +305,11 @@ app.get("/api/places/:id/speedtest", async (c) => {
   if (!Number.isFinite(placeId) || placeId <= 0) return c.json({ error: "Invalid place id" }, 400);
   const store = await getStore(c);
   const isAuth = getIsAuthenticated(c);
-  const place = await store.getPlaceById(placeId, { isAuthenticated: isAuth });
+  const place = await findVisiblePlace(c, store, placeId);
   if (!place) return c.json({ error: "Place not found" }, 404);
   const url = new URL(c.req.url);
   const result = await store.listSpeedTests(placeId, { limit: parseLimit(url.searchParams.get("limit") ?? undefined, 20), offset: parseOffset(url.searchParams.get("offset") ?? undefined, 0) });
-  return c.json({ data: result.data, meta: { source: store.mode, total: result.total, stats: result.stats } });
+  return c.json({ data: publicSpeedTests(result.data, { isHype: Boolean(place.is_hype), isAuthenticated: isAuth }), meta: { source: store.mode, total: result.total, stats: result.stats } });
 });
 
 app.post("/api/places/:id/speedtest", async (c) => {
@@ -340,7 +342,7 @@ app.post("/api/places/:id/speedtest", async (c) => {
   const ipHash = ipRaw ? crypto.createHash("sha256").update(String(ipRaw)).digest("hex").slice(0,16) : null;
   try {
     const record = await store.createSpeedTest({ placeId, downloadMbps: parsed.downloadMbps, uploadMbps: parsed.uploadMbps, pingMs: parsed.pingMs, jitterMs: parsed.jitterMs, loadedLatencyMs: parsed.loadedLatencyMs, packetLoss: parsed.packetLoss, durationMs: parsed.durationMs, rawSummary: parsed.rawSummary, testedByName: sess.name, testedByEmail: sess.email, claimedSsid: parsed.claimedSsid, userLatitude: parsed.userLatitude, userLongitude: parsed.userLongitude, accuracyM: parsed.accuracyM ?? null, distanceM: Math.round(distM) }, { testerName: sess.name, testerEmail: sess.email, ipHash });
-    return c.json({ data: record, message: "Speedtest tercatat" }, 201);
+    return c.json({ data: stripPrivate(record), message: "Speedtest tercatat" }, 201);
   } catch (e) {
     const msg = (e as Error).message;
     if (msg.includes("Batas 3 tes")) return c.json({ error: msg }, 429);
@@ -357,7 +359,7 @@ app.post("/api/places", async (c) => {
   const store = await getStore(c);
   try {
     const sub = await store.createPlaceSubmission(parsed);
-    return c.json({ data: sub, message: "Spot submitted for moderation" }, 201);
+    return c.json({ data: stripPrivate(sub), message: "Spot submitted for moderation" }, 201);
   } catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
 
@@ -370,7 +372,7 @@ app.post("/api/reviews", async (c) => {
   const store = await getStore(c);
   try {
     const rev = await store.createReview(parsed);
-    return c.json({ data: rev, message: "Review published" }, 201);
+    return c.json({ data: stripPrivate(rev), message: "Review published" }, 201);
   } catch (e) { return c.json({ error: (e as Error).message }, 400); }
 });
 
@@ -382,11 +384,7 @@ function requireAdmin(c: { env: Env; req: { header: (k:string)=>string|undefined
     if (isProd) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Admin access is not configured" }, 503);
     return next();
   }
-  const cookieToken = getCookie(c as unknown as { req: { header: (k:string)=>string|undefined } }, "admin_session") ?? "";
-  const authHeader = c.req.header("authorization") ?? "";
-  const headerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const token = cookieToken || headerToken;
-  if (token !== adminToken) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Unauthorized" }, 401);
+  if (!hasAdminToken(c)) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Unauthorized" }, 401);
   return next();
 }
 

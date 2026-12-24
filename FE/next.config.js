@@ -25,7 +25,8 @@ const nextConfig = {
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, s-maxage=60, stale-while-revalidate=300',
+            // Isinya bisa berbeda per pengguna (mis. /api/auth/me)
+            value: 'private, no-store',
           },
         ],
       },

@@ -9,6 +9,12 @@ import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import { createStore } from "./db.js";
 import {
+  publicPlaceDetail,
+  publicPlaceSummary,
+  publicSpeedTests,
+  stripPrivate,
+} from "./publicView.js";
+import {
   SESSION_MAX_AGE_SECONDS,
   createSessionToken,
   readSessionToken,
@@ -340,6 +346,15 @@ function hasAdminToken(request) {
   return safeEqual(request.cookies?.admin_session || headerToken, adminToken);
 }
 
+// Tempat yang belum disetujui hanya boleh dilihat admin.
+async function findVisiblePlace(request) {
+  const place = await store.getPlaceById(Number(request.params.id), {
+    isAuthenticated: Boolean(readSession(request)),
+  });
+  if (!place) return null;
+  return place.status === "approved" || hasAdminToken(request) ? place : null;
+}
+
 function requireAdmin(request, response, next) {
   if (!adminToken) {
     if (isProduction) {
@@ -477,6 +492,12 @@ const mutationLimiter = rateLimit({
 
 app.use(cookieParser());
 app.use(generalLimiter);
+
+// Respons API bisa berbeda per pengguna, jadi tidak boleh disimpan cache bersama.
+app.use("/api", (_request, response, next) => {
+  response.set("Cache-Control", "private, no-store");
+  next();
+});
 
 app.get("/api/health", async (_request, response) => {
   response.json({
@@ -658,14 +679,18 @@ app.get("/api/places", async (request, response, next) => {
       outlets: parseBoolean(request.query.outlets),
       open24: parseBoolean(request.query.open24),
       wifiAvailable: parseBoolean(request.query.wifi, true),
-      status: request.query.status,
+      // Selain admin, hanya tempat yang sudah disetujui yang boleh dilihat.
+      status: hasAdminToken(request) ? request.query.status : "approved",
       limit: parseLimit(request.query.limit),
       offset: parseOffset(request.query.offset),
     };
 
     const result = await store.listPlaces(filters);
+    const isAuthenticated = Boolean(readSession(request));
     response.json({
-      data: result.places,
+      data: result.places.map((place) =>
+        publicPlaceSummary(place, { isAuthenticated }),
+      ),
       meta: {
         source: store.mode,
         count: result.places.length,
@@ -680,7 +705,7 @@ app.get("/api/places", async (request, response, next) => {
 app.get("/api/places/:id", async (request, response, next) => {
   try {
     const isAuth = Boolean(readSession(request));
-    const place = await store.getPlaceById(Number(request.params.id), { isAuthenticated: isAuth });
+    const place = await findVisiblePlace(request);
 
     if (!place) {
       response.status(404).json({ error: "Place not found" });
@@ -688,7 +713,7 @@ app.get("/api/places/:id", async (request, response, next) => {
     }
 
     response.json({
-      data: place,
+      data: publicPlaceDetail(place, { isAuthenticated: isAuth }),
       meta: {
         source: store.mode,
       },
@@ -702,7 +727,7 @@ app.get("/api/places/:id", async (request, response, next) => {
 app.get("/api/places/:id/wifi", async (request, response, next) => {
   try {
     const placeId = Number(request.params.id);
-    const place = await store.getPlaceById(placeId, { isAuthenticated: Boolean(readSession(request)) });
+    const place = await findVisiblePlace(request);
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -713,7 +738,7 @@ app.get("/api/places/:id/wifi", async (request, response, next) => {
       limit: parseLimit(request.query.limit, 50),
       offset: parseOffset(request.query.offset, 0),
     });
-    response.json({ data: result.data, meta: { source: store.mode, total: result.total } });
+    response.json({ data: stripPrivate(result.data), meta: { source: store.mode, total: result.total } });
   } catch (error) {
     next(error);
   }
@@ -732,7 +757,7 @@ app.post("/api/places/:id/wifi", mutationLimiter, requireGoogleUser, async (requ
       submittedByName: request.googleUser.name,
       submittedByEmail: request.googleUser.email,
     });
-    response.status(201).json({ data: cred, message: "WiFi submitted for moderation" });
+    response.status(201).json({ data: stripPrivate(cred), message: "WiFi submitted for moderation" });
   } catch (error) {
     next(error);
   }
@@ -747,7 +772,7 @@ app.post("/api/wifi/:credId/ratings", mutationLimiter, requireGoogleUser, async 
       rating: parsed.rating,
       comment: parsed.comment,
     });
-    response.status(201).json({ data: rating, message: "Rating published" });
+    response.status(201).json({ data: stripPrivate(rating), message: "Rating published" });
   } catch (error) {
     // friendly duplicate message
     if (error.message?.includes("sudah memberi rating")) {
@@ -767,7 +792,7 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
       return;
     }
     // verify place exists
-    const place = await store.getPlaceById(placeId, { isAuthenticated: Boolean(readSession(request)) });
+    const place = await findVisiblePlace(request);
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -776,7 +801,11 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
       limit: parseLimit(request.query.limit, 20),
       offset: parseOffset(request.query.offset, 0),
     });
-    response.json({ data: result.data, meta: { source: store.mode, total: result.total, stats: result.stats } });
+    const data = publicSpeedTests(result.data, {
+      isHype: Boolean(place.is_hype),
+      isAuthenticated: Boolean(readSession(request)),
+    });
+    response.json({ data, meta: { source: store.mode, total: result.total, stats: result.stats } });
   } catch (error) {
     next(error);
   }
@@ -878,7 +907,7 @@ app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async 
       },
       { testerName: request.googleUser.name, testerEmail: request.googleUser.email, ipHash },
     );
-    response.status(201).json({ data: record, message: "Speedtest tercatat" });
+    response.status(201).json({ data: stripPrivate(record), message: "Speedtest tercatat" });
   } catch (error) {
     if (error.message?.includes("Batas 3 tes")) {
       response.status(429).json({ error: error.message });
@@ -902,7 +931,7 @@ app.post(
       const submission = await store.createPlaceSubmission(parsed);
 
       response.status(201).json({
-        data: submission,
+        data: stripPrivate(submission),
         message: "Spot submitted for moderation",
       });
     } catch (error) {
@@ -925,7 +954,7 @@ app.post(
       const review = await store.createReview(parsed);
 
       response.status(201).json({
-        data: review,
+        data: stripPrivate(review),
         message: "Review published",
       });
     } catch (error) {
