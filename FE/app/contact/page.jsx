@@ -20,24 +20,15 @@ export default function Page() {
           Punya info WiFi publik yang valid? Kirim lewat formulir komunitas
           supaya bisa ditinjau dan tampil di direktori.
         </p>
-        <Link href="/submit" className="button button--primary">
-          Kirim tempat
-        </Link>
-      </section>
-
-      <section className="contribute-banner">
-        <div>
-          <h2>Bantu direktori tetap akurat</h2>
-          <p>
-            Setiap tempat baru ditinjau admin sebelum tampil. Login Google
-            dipakai untuk mencegah spam dan memberi kredit kontributor.
-          </p>
-        </div>
-        <div className="contribute-banner__actions">
+        <p>
+          Setiap kiriman ditinjau admin sebelum tampil. Login Google dipakai
+          untuk mencegah spam dan mencantumkan nama kontributor.
+        </p>
+        <div className="static-card__actions">
           <Link href="/submit" className="button button--primary">
-            Tambah tempat
+            Kirim tempat
           </Link>
-          <Link href="/rules" className="button button--ghost">
+          <Link href="/rules" className="button">
             Baca aturan
           </Link>
         </div>

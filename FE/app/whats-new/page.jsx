@@ -2,11 +2,11 @@ import Link from "next/link";
 import { appVersion } from "../../src/lib/version";
 
 export const metadata = {
-  title: "What's New | BalamWiFi",
+  title: "Yang Baru | BalamWiFi",
   description:
     "Update terbaru BalamWiFi: direktori WiFi publik Bandar Lampung dengan pencarian ringkas, filter adaptif, dan login Google.",
   openGraph: {
-    title: "What's New | BalamWiFi",
+    title: "Yang Baru | BalamWiFi",
     description:
       "Lihat update terbaru dari direktori WiFi publik Bandar Lampung.",
     type: "website",
@@ -17,13 +17,13 @@ export default function Page() {
   return (
     <main className="static-page">
       <section className="static-card">
-        <h1>Update terbaru BalamWiFi.</h1>
+        <h1>Yang baru di BalamWiFi</h1>
         <p>
           Direktori kini punya halaman aturan baru, pencarian lebih ringkas, dan
           filter yang bisa dibuka saat dibutuhkan.
         </p>
         <div className="version-card">
-          <span>Version {appVersion}</span>
+          <span>Versi {appVersion}</span>
           <h2>Rilis awal direktori WiFi publik.</h2>
           <ul>
             <li>Pencarian tempat WiFi publik di Bandar Lampung.</li>
@@ -34,9 +34,11 @@ export default function Page() {
             <li>Halaman aturan untuk menjaga data tetap aman dibagikan.</li>
           </ul>
         </div>
-        <Link href="/places" className="button button--primary">
-          Coba cari WiFi
-        </Link>
+        <div className="static-card__actions">
+          <Link href="/places" className="button button--primary">
+            Coba cari WiFi
+          </Link>
+        </div>
       </section>
 
       <section className="contribute-banner">
