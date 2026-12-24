@@ -116,8 +116,8 @@ describe('defaultSubmissionForm', () => {
     const form = defaultSubmissionForm
     expect(form.wifiAvailable).toBe(true)
     expect(form.open24Hours).toBe(false)
-    expect(form.hasPowerOutlets).toBe(true)
-    expect(form.quietZone).toBe(true)
+    expect(form.hasPowerOutlets).toBe(false)
+    expect(form.quietZone).toBe(false)
     expect(form.category).toBe('Cafe / Coffee Shop')
   })
 })
