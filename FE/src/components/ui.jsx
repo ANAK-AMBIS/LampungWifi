@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import Image from 'next/image'
-import { formatDate } from '../lib/format'
+import { formatDate, formatMbps } from '../lib/format'
+import { localizeLabel } from '../lib/constants'
 import { UserBadge } from './UserBadge'
 
 export function SectionHeader({ eyebrow, title, description, action }) {
@@ -16,20 +17,63 @@ export function SectionHeader({ eyebrow, title, description, action }) {
   )
 }
 
-export function PlaceCard({ place, showBadge = true }) {
+export function RatingInline({ place }) {
+  if (!place.review_count) return <span>Belum ada ulasan</span>
   return (
-    <Link href={`/places/${place.id}`} className={`place-card place-card--link tone--${place.image_tone || 'lagoon'}`}>
-      <div className="place-card__media">
-        {place.image_url?.startsWith('http') ? <Image src={place.image_url} alt="" width={640} height={360} sizes="(max-width: 760px) 100vw, 33vw" /> : place.image_url ? <img src={place.image_url} alt="" loading="lazy" /> : null}
+    <span className="rating-inline">
+      <span aria-hidden="true">★</span>
+      <span className="sr-only">Rating</span>
+      {Number(place.avg_rating ?? 0).toFixed(1)}
+      <small>({place.review_count} ulasan)</small>
+    </span>
+  )
+}
+
+export function FacilityList({ place }) {
+  const facilities = [
+    place.has_power_outlets && ['hgi-plug-01', 'Colokan'],
+    place.quiet_zone && ['hgi-volume-low', 'Tenang'],
+    place.open_24_hours && ['hgi-clock-01', '24 jam'],
+  ].filter(Boolean)
+  if (!facilities.length) return null
+
+  return (
+    <ul className="facility-list" aria-label="Fasilitas">
+      {facilities.map(([icon, label]) => (
+        <li key={label}>
+          <i className={`hgi-stroke ${icon}`} aria-hidden="true" />
+          {label}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function PlaceCard({ place }) {
+  return (
+    <Link href={`/places/${place.id}`} className={`place-card tone--${place.image_tone || 'lagoon'}`}>
+      <div className="place-card__media tone-media">
+        {place.image_url?.startsWith('http') ? (
+          <Image src={place.image_url} alt="" width={640} height={360} sizes="(max-width: 760px) 100vw, 33vw" />
+        ) : place.image_url ? (
+          <img src={place.image_url} alt="" loading="lazy" />
+        ) : (
+          <CategoryIcon category={place.category} size={44} />
+        )}
+        {place.wifi_speed_mbps ? (
+          <span className="place-card__speed">
+            <strong>{formatMbps(place.wifi_speed_mbps)}</strong> Mbps
+          </span>
+        ) : null}
       </div>
       <div className="place-card__body">
-        <div className="place-card__heading">
-          <div>
-            <h3>{place.name} {showBadge && place.is_hype ? <StatusPill tone="warning">HYPE</StatusPill> : null}</h3>
-          </div>
+        <div className="place-card__meta">
+          <span>{localizeLabel(place.category)}</span>
+          <RatingInline place={place} />
         </div>
+        <h3>{place.name}</h3>
         {place.address ? <p className="place-card__address">{place.address}</p> : null}
-        <span className="place-card__more">Selengkapnya &rarr;</span>
+        <FacilityList place={place} />
       </div>
     </Link>
   )
@@ -54,6 +98,7 @@ export function ReviewCard({ review }) {
       ) : review.image_url ? (
         <img className="review-card__image" src={review.image_url} alt="" loading="lazy" />
       ) : null}
+      {review.review_title ? <h3>{review.review_title}</h3> : null}
       <p>{review.comment}</p>
     </article>
   )
@@ -111,9 +156,9 @@ export function CategoryIcon({ category, size = 28 }) {
     'Cafe / Coffee Shop': 'hgi-coffee-02',
     'Coworking Space': 'hgi-computer',
     Library: 'hgi-book-open-02',
-    'Campus Lounge': 'hgi-mortarboard-01',
+    'Campus Lounge': 'hgi-mortarboard-02',
     Restaurant: 'hgi-restaurant-01',
-    'Rest Area': 'hgi-tree-01',
+    'Rest Area': 'hgi-sofa-01',
   }
   return (
     <i
@@ -126,7 +171,7 @@ export function CategoryIcon({ category, size = 28 }) {
 
 export function LoadingGrid() {
   return (
-    <div className="loading-grid">
+    <div className="loading-grid" role="status" aria-label="Memuat">
       {[1, 2, 3].map((item) => (
         <div key={item} className="loading-card" />
       ))}
@@ -165,11 +210,12 @@ export function LockGate({ title = 'Login untuk melihat', description, rows = []
   )
 }
 
-export function EmptyState({ title, description }) {
+export function EmptyState({ title, description, action }) {
   return (
     <article className="empty-state">
       <h3>{title}</h3>
       <p>{description}</p>
+      {action}
     </article>
   )
 }

@@ -16,6 +16,7 @@ export function SelectField({
   allowEmpty = false,
   disabled = false,
   className = "",
+  ariaLabel,
 }) {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -95,6 +96,7 @@ export function SelectField({
         type="button"
         className={`select-field__button${hasValue ? "" : " select-field__button--empty"}`}
         onClick={() => toggleMenu()}
+        aria-label={ariaLabel ? `${ariaLabel}: ${hasValue ? selected.label : placeholder}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
@@ -173,6 +175,30 @@ export function RadioGroup({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Input bintang 1-5. onChange menerima angka. */
+export function StarInput({ label, value, onChange }) {
+  return (
+    <div className="star-input" role="radiogroup" aria-label={label}>
+      <span className="form-hint">{label}</span>
+      <div className="star-input__stars">
+        {[1, 2, 3, 4, 5].map((star) => (
+          <button
+            key={star}
+            type="button"
+            role="radio"
+            aria-checked={star === value}
+            aria-label={`${star} dari 5`}
+            className={`star-input__star${star <= value ? " is-filled" : ""}`}
+            onClick={() => onChange(star)}
+          >
+            ★
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

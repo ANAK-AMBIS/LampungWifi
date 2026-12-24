@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAuth } from "../lib/useAuth";
 import { UserBadge } from "./UserBadge";
 
@@ -19,14 +19,58 @@ export function ScrollOnRouteChange() {
   return null;
 }
 
+const navLinks = [
+  { href: "/places", label: "Cari WiFi" },
+  { href: "/submit", label: "Tambah tempat" },
+  { href: "/rules", label: "Aturan" },
+];
+
+const tabLinks = [
+  { href: "/", label: "Beranda", icon: "hgi-home-03" },
+  { href: "/places", label: "Cari", icon: "hgi-search-01" },
+  { href: "/submit", label: "Tambah", icon: "hgi-add-circle" },
+  { href: "/rules", label: "Aturan", icon: "hgi-information-circle" },
+];
+
+function isActivePath(pathname, href) {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+export function MainNav() {
+  const pathname = usePathname();
+  return (
+    <nav className="topbar-nav" aria-label="Navigasi utama">
+      {navLinks.map((link) => (
+        <Link key={link.href} href={link.href} aria-current={isActivePath(pathname, link.href) ? "page" : undefined}>
+          {link.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+export function MobileTabbar() {
+  const pathname = usePathname();
+  return (
+    <nav className="tabbar" aria-label="Navigasi bawah">
+      {tabLinks.map((link) => (
+        <Link key={link.href} href={link.href} aria-current={isActivePath(pathname, link.href) ? "page" : undefined}>
+          <i className={`hgi-stroke ${link.icon}`} aria-hidden="true" />
+          <span>{link.label}</span>
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 export function TopbarLogin() {
   const { user, signIn } = useAuth();
 
   return (
     <div className="topbar__login">
       {user ? (
-        <Link href="/dashboard" className="login-button" title={user.email}>
-          {user.picture ? <img src={user.picture} alt="" /> : null}
+        <Link href="/dashboard" className="login-button" title={user.email} aria-label={`Akun ${user.name}`}>
+          {user.picture ? <img src={user.picture} alt="" /> : <i className="hgi-stroke hgi-user-circle" aria-hidden="true" />}
           <span>{user.name}</span>
           <UserBadge role={user.role} isTrusted={user.isTrusted} />
         </Link>
@@ -36,7 +80,7 @@ export function TopbarLogin() {
           className="button button--primary button--small"
           onClick={signIn}
         >
-          Login
+          Masuk
         </button>
       )}
     </div>
@@ -60,7 +104,9 @@ export function TopbarSearch() {
 
   function handleSearchSubmit(event) {
     event.preventDefault();
-    const params = new URLSearchParams(searchParams.toString());
+    // Pertahankan filter di halaman daftar, tapi mulai lagi dari halaman pertama.
+    const params = new URLSearchParams(pathname === "/places" ? searchParams.toString() : "");
+    params.delete("offset");
     if (query.trim()) {
       params.set("q", query.trim());
     } else {
@@ -69,10 +115,15 @@ export function TopbarSearch() {
     router.push(`/places?${params.toString()}`);
   }
 
+  // Beranda sudah punya pencarian besar di hero.
+  if (pathname === "/") return null;
+
   return (
-    <form className="topbar-search" onSubmit={handleSearchSubmit}>
+    <form className="topbar-search" role="search" onSubmit={handleSearchSubmit}>
+      <i className="hgi-stroke hgi-search-01" aria-hidden="true" />
       <input
-        type="text"
+        type="search"
+        aria-label="Cari tempat"
         placeholder="Cari tempat..."
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -88,59 +139,36 @@ export function WhatsNewModal({ version }) {
     () => version,
   );
   const showWhatsNew = seenWhatsNewVersion !== version;
-  const dismissButtonRef = useRef(null);
 
   function closeWhatsNew() {
     dismissWhatsNew(version);
   }
-
-  // Fokus ke tombol tutup saat modal muncul, dan Escape menutup modal.
-  useEffect(() => {
-    if (!showWhatsNew) return undefined;
-    dismissButtonRef.current?.focus();
-    function handleKeyDown(event) {
-      if (event.key === "Escape") dismissWhatsNew(version);
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [showWhatsNew, version]);
 
   if (!showWhatsNew) {
     return null;
   }
 
   return (
-    <div
-      className="whats-new-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="whats-new-title"
-    >
-      <div className="whats-new-modal__card">
-        <h2 id="whats-new-title">Update baru BalamWiFi.</h2>
-        <p>
-          Pencarian lebih ringkas, filter bisa dibuka saat dibutuhkan, login
-          Google aktif untuk submit dan rating WiFi.
-        </p>
-        <div className="whats-new-modal__actions">
+    <aside className="whats-new" aria-labelledby="whats-new-title">
+        <h2 id="whats-new-title">Ada yang baru di BalamWiFi</h2>
+        <p>Login Google sudah aktif untuk mengirim tempat dan menilai WiFi.</p>
+        <div className="whats-new__actions">
           <Link
             href="/whats-new"
-            className="button button--primary"
+            className="button button--primary button--small"
             onClick={closeWhatsNew}
           >
             Lihat update
           </Link>
           <button
-            ref={dismissButtonRef}
             type="button"
-            className="button button--ghost"
+            className="button button--ghost button--small"
             onClick={closeWhatsNew}
           >
-            Nanti saja
+            Tutup
           </button>
         </div>
-      </div>
-    </div>
+    </aside>
   );
 }
 

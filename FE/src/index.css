@@ -1,5 +1,3 @@
-@import url("https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,600,700,800,900&display=swap");
-
 :root {
     /* Color Palette - Warm Coffee & Cream Minimalist */
     --bg-primary: #f8f6f0;      /* Soft warm milk/oat background */
@@ -224,16 +222,3 @@ button:disabled {
     line-height: 1.45 !important;
     color: var(--text-secondary);
 }
-
-/* High contrast styles for ghost buttons in dark sections */
-.contribute-banner .button--ghost {
-    color: var(--text-on-accent) !important;
-    border-color: rgba(255, 255, 255, 0.4) !important;
-}
-
-.contribute-banner .button--ghost:hover {
-    background: rgba(255, 255, 255, 0.1) !important;
-    border-color: var(--text-on-accent) !important;
-    color: var(--text-on-accent) !important;
-}
-

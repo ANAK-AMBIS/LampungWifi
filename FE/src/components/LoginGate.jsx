@@ -1,14 +1,14 @@
 "use client";
 
-import { useAuth } from "../lib/useAuth";
+// auth.user: undefined = sesi masih diperiksa, null = belum login.
+export function LoginGate({ user, signIn, message = "Masuk dulu untuk melanjutkan." }) {
+  if (user !== null) return null;
 
-export function LoginGate({ message = "Login diperlukan untuk aksi ini." }) {
-  const { signIn } = useAuth();
   return (
-    <div style={{ padding: 16, background: "#fef9c3", border: "1px solid #fef08a", borderRadius: 8, margin: 12 }}>
-      <p style={{ margin: "0 0 8px", color: "#854d0e" }}>{message}</p>
+    <div className="login-gate">
+      <p>{message}</p>
       <button type="button" className="button button--primary button--small" onClick={signIn}>
-        Login Google
+        Masuk dengan Google
       </button>
     </div>
   );
