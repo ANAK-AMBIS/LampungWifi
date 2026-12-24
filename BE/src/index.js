@@ -8,6 +8,18 @@ import helmet from "helmet";
 import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import { createStore } from "./db.js";
+import {
+  publicPlaceDetail,
+  publicPlaceSummary,
+  publicSpeedTests,
+  stripPrivate,
+} from "./publicView.js";
+import {
+  SESSION_MAX_AGE_SECONDS,
+  createSessionToken,
+  readSessionToken,
+  safeEqual,
+} from "./session.js";
 
 dotenv.config();
 
@@ -34,6 +46,16 @@ function validateEnv() {
     !process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim()
   ) {
     warnings.push("GOOGLE_CLIENT_ID tidak diset — login Google akan nonaktif");
+  }
+
+  if (!process.env.SESSION_SECRET?.trim()) {
+    const message =
+      "SESSION_SECRET tidak diset — memakai kunci acak, semua login hilang setiap restart";
+    if (isProduction) {
+      errors.push(message);
+    } else {
+      warnings.push(message);
+    }
   }
 
   if (isProduction && !process.env.DATABASE_URL) {
@@ -72,48 +94,12 @@ const googleClientId =
 const defaultCorsOrigin = isProduction ? false : true;
 
 // ── Session helpers ───────────────────────────────
+// Tanpa SESSION_SECRET dipakai kunci acak, supaya session tidak bisa dipalsukan.
 const sessionSecret =
-  process.env.SESSION_SECRET?.trim() ||
-  `${googleClientId ?? "balamwifi"}.${process.env.ADMIN_TOKEN ?? "session"}`;
-
-function createSession(user) {
-  const header = Buffer.from(
-    JSON.stringify({ alg: "HS256", typ: "JWT" }),
-  ).toString("base64url");
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: user.email,
-      name: user.name,
-      email: user.email,
-      picture: user.picture ?? "",
-      role: user.role ?? "member",
-      isTrusted: user.role === "admin" ? false : Boolean(user.isTrusted),
-      iat: Math.floor(Date.now() / 1000),
-    }),
-  ).toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", sessionSecret)
-    .update(`${header}.${payload}`)
-    .digest("base64url");
-  return `${header}.${payload}.${signature}`;
-}
+  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
 
 function readSession(request) {
-  const token = request.cookies?.session ?? "";
-  if (!token) return null;
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  const [header, payload, signature] = parts;
-  const expectedSig = crypto
-    .createHmac("sha256", sessionSecret)
-    .update(`${header}.${payload}`)
-    .digest("base64url");
-  if (signature !== expectedSig) return null;
-  try {
-    return JSON.parse(Buffer.from(payload, "base64url").toString());
-  } catch {
-    return null;
-  }
+  return readSessionToken(sessionSecret, request.cookies?.session);
 }
 
 // ── OAuth client ──────────────────────────────────
@@ -350,6 +336,25 @@ function parseOffset(value, defaultValue = 0) {
   return Math.trunc(parsed);
 }
 
+// Cookie httpOnly diperiksa dulu, lalu header Authorization.
+function hasAdminToken(request) {
+  if (!adminToken) return false;
+  const authHeader = request.get("authorization") ?? "";
+  const headerToken = authHeader.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  return safeEqual(request.cookies?.admin_session || headerToken, adminToken);
+}
+
+// Tempat yang belum disetujui hanya boleh dilihat admin.
+async function findVisiblePlace(request) {
+  const place = await store.getPlaceById(Number(request.params.id), {
+    isAuthenticated: Boolean(readSession(request)),
+  });
+  if (!place) return null;
+  return place.status === "approved" || hasAdminToken(request) ? place : null;
+}
+
 function requireAdmin(request, response, next) {
   if (!adminToken) {
     if (isProduction) {
@@ -361,15 +366,7 @@ function requireAdmin(request, response, next) {
     return;
   }
 
-  // Check httpOnly cookie first, then Authorization header
-  const cookieToken = request.cookies?.admin_session ?? "";
-  const authHeader = request.get("authorization") ?? "";
-  const headerToken = authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : "";
-  const token = cookieToken || headerToken;
-
-  if (token !== adminToken) {
+  if (!hasAdminToken(request)) {
     response.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -496,6 +493,12 @@ const mutationLimiter = rateLimit({
 app.use(cookieParser());
 app.use(generalLimiter);
 
+// Respons API bisa berbeda per pengguna, jadi tidak boleh disimpan cache bersama.
+app.use("/api", (_request, response, next) => {
+  response.set("Cache-Control", "private, no-store");
+  next();
+});
+
 app.get("/api/health", async (_request, response) => {
   response.json({
     status: "ok",
@@ -512,7 +515,7 @@ app.post("/api/admin/login", csrfCheck, (request, response) => {
 
   const { token } = request.body ?? {};
 
-  if (!token || token !== adminToken) {
+  if (!token || !safeEqual(token, adminToken)) {
     response.status(401).json({ error: "Invalid admin token" });
     return;
   }
@@ -529,12 +532,31 @@ app.post("/api/admin/login", csrfCheck, (request, response) => {
 });
 
 // ── OAuth 2.0 ─────────────────────────────────────
-app.get("/api/auth/google", (_request, response) => {
+const oauthStateCookie = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: "lax",
+  path: "/api/auth",
+};
+
+app.get("/api/auth/google", (request, response) => {
   if (!oauthClient) {
     response.status(503).json({ error: "OAuth tidak dikonfigurasi" });
     return;
   }
+  // Cookie state harus dibuat di host yang sama dengan callback (mis. www -> tanpa www).
+  const host = request.get("x-forwarded-host");
+  if (host && host !== new URL(siteUrl).host && !request.query.canonical) {
+    response.redirect(`${siteUrl}/api/auth/google?canonical=1`);
+    return;
+  }
+  const state = crypto.randomBytes(24).toString("base64url");
+  response.cookie("oauth_state", state, {
+    ...oauthStateCookie,
+    maxAge: 10 * 60 * 1000,
+  });
   const url = oauthClient.generateAuthUrl({
+    state,
     scope: ["openid", "email", "profile"],
     prompt: "select_account",
     redirect_uri: `${siteUrl}/api/auth/google/callback`,
@@ -548,7 +570,15 @@ app.get("/api/auth/google/callback", async (request, response, next) => {
       response.status(503).json({ error: "OAuth tidak dikonfigurasi" });
       return;
     }
-    const { code } = request.query;
+    const { code, state } = request.query;
+    const expectedState = request.cookies?.oauth_state;
+    response.clearCookie("oauth_state", oauthStateCookie);
+    if (!state || !expectedState || !safeEqual(state, expectedState)) {
+      response
+        .status(400)
+        .json({ error: "Sesi login tidak valid atau kedaluwarsa. Silakan login ulang." });
+      return;
+    }
     if (!code) {
       response.status(400).json({ error: "Missing authorization code" });
       return;
@@ -559,7 +589,7 @@ app.get("/api/auth/google/callback", async (request, response, next) => {
       audience: googleClientId,
     });
     const payload = ticket.getPayload();
-    if (!payload?.email) {
+    if (!payload?.email || payload.email_verified === false) {
       response.status(401).json({ error: "Email tidak terverifikasi" });
       return;
     }
@@ -568,7 +598,7 @@ app.get("/api/auth/google/callback", async (request, response, next) => {
       email: payload.email,
       picture: payload.picture ?? "",
     });
-    const session = createSession({
+    const session = createSessionToken(sessionSecret, {
       name: payload.name ?? payload.email,
       email: payload.email,
       picture: payload.picture ?? "",
@@ -579,7 +609,7 @@ app.get("/api/auth/google/callback", async (request, response, next) => {
       httpOnly: true,
       secure: isProduction,
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: SESSION_MAX_AGE_SECONDS * 1000,
       path: "/",
     });
     response.redirect("/dashboard");
@@ -649,14 +679,18 @@ app.get("/api/places", async (request, response, next) => {
       outlets: parseBoolean(request.query.outlets),
       open24: parseBoolean(request.query.open24),
       wifiAvailable: parseBoolean(request.query.wifi, true),
-      status: request.query.status,
+      // Selain admin, hanya tempat yang sudah disetujui yang boleh dilihat.
+      status: hasAdminToken(request) ? request.query.status : "approved",
       limit: parseLimit(request.query.limit),
       offset: parseOffset(request.query.offset),
     };
 
     const result = await store.listPlaces(filters);
+    const isAuthenticated = Boolean(readSession(request));
     response.json({
-      data: result.places,
+      data: result.places.map((place) =>
+        publicPlaceSummary(place, { isAuthenticated }),
+      ),
       meta: {
         source: store.mode,
         count: result.places.length,
@@ -671,7 +705,7 @@ app.get("/api/places", async (request, response, next) => {
 app.get("/api/places/:id", async (request, response, next) => {
   try {
     const isAuth = Boolean(readSession(request));
-    const place = await store.getPlaceById(Number(request.params.id), { isAuthenticated: isAuth });
+    const place = await findVisiblePlace(request);
 
     if (!place) {
       response.status(404).json({ error: "Place not found" });
@@ -679,7 +713,7 @@ app.get("/api/places/:id", async (request, response, next) => {
     }
 
     response.json({
-      data: place,
+      data: publicPlaceDetail(place, { isAuthenticated: isAuth }),
       meta: {
         source: store.mode,
       },
@@ -693,7 +727,7 @@ app.get("/api/places/:id", async (request, response, next) => {
 app.get("/api/places/:id/wifi", async (request, response, next) => {
   try {
     const placeId = Number(request.params.id);
-    const place = await store.getPlaceById(placeId, { isAuthenticated: Boolean(readSession(request)) });
+    const place = await findVisiblePlace(request);
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -704,7 +738,7 @@ app.get("/api/places/:id/wifi", async (request, response, next) => {
       limit: parseLimit(request.query.limit, 50),
       offset: parseOffset(request.query.offset, 0),
     });
-    response.json({ data: result.data, meta: { source: store.mode, total: result.total } });
+    response.json({ data: stripPrivate(result.data), meta: { source: store.mode, total: result.total } });
   } catch (error) {
     next(error);
   }
@@ -723,7 +757,7 @@ app.post("/api/places/:id/wifi", mutationLimiter, requireGoogleUser, async (requ
       submittedByName: request.googleUser.name,
       submittedByEmail: request.googleUser.email,
     });
-    response.status(201).json({ data: cred, message: "WiFi submitted for moderation" });
+    response.status(201).json({ data: stripPrivate(cred), message: "WiFi submitted for moderation" });
   } catch (error) {
     next(error);
   }
@@ -738,7 +772,7 @@ app.post("/api/wifi/:credId/ratings", mutationLimiter, requireGoogleUser, async 
       rating: parsed.rating,
       comment: parsed.comment,
     });
-    response.status(201).json({ data: rating, message: "Rating published" });
+    response.status(201).json({ data: stripPrivate(rating), message: "Rating published" });
   } catch (error) {
     // friendly duplicate message
     if (error.message?.includes("sudah memberi rating")) {
@@ -758,7 +792,7 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
       return;
     }
     // verify place exists
-    const place = await store.getPlaceById(placeId, { isAuthenticated: Boolean(readSession(request)) });
+    const place = await findVisiblePlace(request);
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -767,7 +801,11 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
       limit: parseLimit(request.query.limit, 20),
       offset: parseOffset(request.query.offset, 0),
     });
-    response.json({ data: result.data, meta: { source: store.mode, total: result.total, stats: result.stats } });
+    const data = publicSpeedTests(result.data, {
+      isHype: Boolean(place.is_hype),
+      isAuthenticated: Boolean(readSession(request)),
+    });
+    response.json({ data, meta: { source: store.mode, total: result.total, stats: result.stats } });
   } catch (error) {
     next(error);
   }
@@ -869,7 +907,7 @@ app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async 
       },
       { testerName: request.googleUser.name, testerEmail: request.googleUser.email, ipHash },
     );
-    response.status(201).json({ data: record, message: "Speedtest tercatat" });
+    response.status(201).json({ data: stripPrivate(record), message: "Speedtest tercatat" });
   } catch (error) {
     if (error.message?.includes("Batas 3 tes")) {
       response.status(429).json({ error: error.message });
@@ -893,7 +931,7 @@ app.post(
       const submission = await store.createPlaceSubmission(parsed);
 
       response.status(201).json({
-        data: submission,
+        data: stripPrivate(submission),
         message: "Spot submitted for moderation",
       });
     } catch (error) {
@@ -916,7 +954,7 @@ app.post(
       const review = await store.createReview(parsed);
 
       response.status(201).json({
-        data: review,
+        data: stripPrivate(review),
         message: "Review published",
       });
     } catch (error) {

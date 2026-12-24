@@ -37,7 +37,7 @@ FE dan BE hanya terhubung lewat HTTP (`API_SERVER_URL`), jadi keduanya bisa dija
 | Bagian | Teknologi | Lokasi |
 |---|---|---|
 | FE | Next.js 16 + React 19, Leaflet, `@cloudflare/speedtest` | `FE/` |
-| BE | Express 5, Zod, Google ID token, rate limit, Helmet | `BE/src/index.js` |
+| BE | Express 5, Zod, login Google (OAuth), rate limit, Helmet | `BE/src/index.js` |
 | Database | PostgreSQL via `pg` (`DATABASE_URL`), atau data contoh di memori bila kosong | `BE/src/db.js`, `BE/db/schema.sql` |
 | Worker API (opsional) | Hono + Cloudflare D1 | `BE/worker/index.ts`, `BE/wrangler.jsonc` |
 | Mobile | Kotlin Multiplatform, Compose Multiplatform, Ktor | `Mobile/` |
@@ -75,7 +75,7 @@ Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restar
 | `DATABASE_URL` | Opsional. Tanpa ini, BE memakai data contoh di memori. |
 | `DB_SCHEMA_SYNC` | Set `false` di production setelah migrasi diterapkan. |
 | `ADMIN_TOKEN` | Melindungi endpoint moderasi. Kosong di development = admin terbuka; kosong di production = admin nonaktif (`503`). |
-| `SESSION_SECRET` | Kunci tanda tangan cookie session. |
+| `SESSION_SECRET` | Kunci tanda tangan cookie session. Wajib di production (minimal 32 karakter acak). Kosong = kunci acak, semua login hilang setiap restart. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Login Google. |
 | `NEXT_PUBLIC_SITE_URL` | Alamat web, dipakai untuk redirect OAuth. |
 | `SPEEDTEST_MAX_DISTANCE_M` | Jarak maksimal dari lokasi untuk speedtest. |
@@ -145,7 +145,7 @@ Detail lengkap ada di [Mobile/README.md](Mobile/README.md). Ringkasnya:
 | `outlets` | `true` atau `false` |
 | `open24` | `true` atau `false` |
 | `wifi` | `true` atau `false` |
-| `status` | `approved`, `pending`, `rejected`, atau `all` |
+| `status` | `approved`, `pending`, `rejected`, atau `all`. Selain `approved` hanya berlaku untuk admin |
 | `limit` | 1 sampai 100, default 100 |
 
 ## Database
@@ -162,7 +162,8 @@ npm run db:seed
 
 - Hanya daftarkan WiFi publik atau akses yang disetujui pemiliknya.
 - Entri dengan password wajib menyertakan bukti sumber sebelum disetujui.
-- `POST /api/places` dan `POST /api/reviews` membutuhkan Google ID token valid di `Authorization: Bearer <token>`.
+- `POST /api/places` dan `POST /api/reviews` membutuhkan cookie session, yang didapat setelah login lewat `/api/auth/google`.
+- Endpoint publik tidak mengirim email, hash IP, atau koordinat pengguna. Kolom pribadi baru wajib ditambahkan ke `BE/src/publicView.js`.
 - Jangan deploy moderasi admin tanpa `ADMIN_TOKEN`.
 - Set `CORS_ORIGIN` di production. Tanpa ini, production menolak semua browser origin secara default.
 
@@ -179,7 +180,7 @@ FE dan BE juga bisa di-deploy terpisah: jalankan BE di mana saja yang bisa menja
 
 Setelah domain berubah, perbarui Authorized redirect di Google Cloud Console: `https://<domain>/api/auth/google/callback`.
 
-> Deploy Cloudflare Workers (OpenNext) sudah dilepas dari FE. File `BE/wrangler.jsonc` dan `BE/worker/` tetap disimpan untuk menjalankan API sebagai Worker + D1 bila dibutuhkan (`npm run dev:worker -w BE`).
+> Deploy Cloudflare Workers (OpenNext) sudah dilepas dari FE. File `BE/wrangler.jsonc` dan `BE/worker/` tetap disimpan untuk menjalankan API sebagai Worker + D1 bila dibutuhkan (`npm run dev:worker -w BE`). Worker belum punya rute login Google dan butuh `SESSION_SECRET` yang sama dengan server Express.
 
 ## Panduan Kerjasama (Branch & Kolaborasi)
 
