@@ -132,6 +132,8 @@ ALTER TABLE reviews ADD COLUMN IF NOT EXISTS author_email TEXT;
 ALTER TABLE places ADD COLUMN IF NOT EXISTS wifi_ssid TEXT;
 ALTER TABLE places ADD COLUMN IF NOT EXISTS wifi_band TEXT;
 ALTER TABLE places ADD COLUMN IF NOT EXISTS is_hype BOOLEAN NOT NULL DEFAULT FALSE;
+-- Hanya Place ID yang boleh disimpan; foto Google diminta ulang setiap kali tampil.
+ALTER TABLE places ADD COLUMN IF NOT EXISTS google_place_id TEXT;
 
 CREATE TABLE IF NOT EXISTS wifi_credentials (
   id SERIAL PRIMARY KEY,

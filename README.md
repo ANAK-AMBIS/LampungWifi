@@ -78,6 +78,8 @@ Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restar
 | `SESSION_SECRET` | Kunci tanda tangan cookie session. Wajib di production (minimal 32 karakter acak). Kosong = kunci acak, semua login hilang setiap restart. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Login Google. |
 | `NEXT_PUBLIC_SITE_URL` | Alamat web, dipakai untuk redirect OAuth. |
+| `GOOGLE_PLACES_API_KEY` | Opsional. API key Places API (New) untuk foto Google Maps di halaman detail. Kosong = ikon kategori. |
+| `GOOGLE_PHOTOS_DAILY_LIMIT` | Batas foto Google per hari untuk tiap proses server (default `30`). |
 | `SPEEDTEST_MAX_DISTANCE_M` | Jarak maksimal dari lokasi untuk speedtest. |
 
 **FE** (`FE/.env`):
