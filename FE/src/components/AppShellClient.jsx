@@ -19,6 +19,22 @@ export function ScrollOnRouteChange() {
   return null;
 }
 
+// ScrollOnRouteChange hanya bereaksi saat pathname berubah. Tautan yang cuma
+// mengganti filter di halaman yang sama harus menggulir ke atas sendiri.
+export function FooterLink({ href, children }) {
+  const isSamePage = href.split("?")[0] === usePathname();
+
+  function handleNavigate() {
+    if (isSamePage) window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  return (
+    <Link href={href} scroll={!isSamePage} onNavigate={handleNavigate}>
+      {children}
+    </Link>
+  );
+}
+
 const navLinks = [
   { href: "/places", label: "Cari WiFi" },
   { href: "/submit", label: "Tambah tempat" },

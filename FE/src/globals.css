@@ -60,7 +60,6 @@
 .section--split,
 .section--list,
 .detail-page,
-.section--submit,
 .filter-form,
 .submit-form,
 .review-form,
@@ -75,7 +74,6 @@
 .metric-stack,
 .admin-queue,
 .filter-panel__header,
-.submit-copy,
 .metrics-card__headline,
 .field,
 .star-meter,
@@ -120,7 +118,6 @@
 }
 
 .results-panel h1,
-.submit-copy h1,
 .section-header h1,
 .section-header h2 {
     margin: 0;
@@ -132,8 +129,7 @@
     color: #181817;
 }
 
-.results-panel h1,
-.submit-copy h1 {
+.results-panel h1 {
     font-size: clamp(2.3rem, 7vw, 4.6rem);
 }
 
@@ -145,7 +141,6 @@
 }
 
 .section-header p,
-.submit-copy p,
 .results-panel p,
 .panel p,
 .footer p,
@@ -1729,8 +1724,9 @@
 
 .footer__main {
     display: grid;
-    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) 140px 140px;
-    gap: 20px 32px;
+    /* Brand di kiri; tiga menu selebar isinya, rapat ke tepi kanan garis bawah. */
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+    gap: 20px clamp(40px, 8vw, 112px);
     align-items: start;
 }
 
@@ -1745,10 +1741,9 @@
 
 .footer__brand p {
     margin: 0;
-    max-width: 36ch;
     color: var(--text-secondary);
-    font-size: 0.9rem;
-    line-height: 1.6;
+    font-size: 1.05rem;
+    line-height: 1.5;
 }
 
 .footer__nav {
@@ -1786,30 +1781,13 @@
     transform: translateX(2px);
 }
 
-/* Tagline mengisi kolom tengah footer di desktop, sejajar dengan blok brand. */
-.footer__tagline {
-    margin: 0;
-    align-self: center;
-    text-align: center;
-    text-wrap: balance;
-    color: var(--text-secondary);
-    font-size: 1.32rem;
-    font-weight: 400;
-    letter-spacing: -0.02em;
-    line-height: 1.35;
-}
-
 .footer__tagline span {
     display: block;
 }
 
 .footer__tagline span:first-child {
+    color: var(--text-primary);
     font-weight: 600;
-}
-
-.footer__tagline span + span {
-    font-size: 0.86em;
-    font-style: italic;
 }
 
 .footer__bottom {
@@ -1949,10 +1927,6 @@
         margin-bottom: 1px;
     }
 
-    .footer__brand p {
-        max-width: none;
-    }
-
     .footer__nav {
         padding-top: 0;
         width: auto;
@@ -1978,13 +1952,16 @@
         margin-bottom: 4px;
     }
 
-    .footer__tagline {
+    /* Cari cepat jadi satu baris mendatar di atas dua kolom menu. */
+    .footer__nav--wide {
         grid-column: 1 / -1;
-        order: 1;
-        align-self: start;
-        margin-top: 8px !important;
-        font-size: 1.22rem;
-        text-align: left;
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 20px;
+    }
+
+    .footer__nav--wide h4 {
+        flex-basis: 100%;
     }
 
     .footer__bottom {
@@ -2031,8 +2008,7 @@
         align-items: end;
     }
 
-    .section--split,
-    .section--submit {
+    .section--split {
         grid-template-columns: 0.86fr 1.14fr;
     }
 

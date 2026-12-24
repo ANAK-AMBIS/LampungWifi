@@ -66,8 +66,7 @@
 
 .static-card h1,
 .rules-hero h1,
-.not-found-card h1,
-.submit-copy h1 {
+.not-found-card h1 {
     font-size: clamp(2rem, 5vw, 3.4rem);
     font-weight: 700;
     text-wrap: balance;
@@ -484,6 +483,11 @@
     font-variant-numeric: tabular-nums;
 }
 
+.place-card__speed--unknown {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
 .place-card__body {
     display: flex;
     flex: 1;
@@ -645,6 +649,19 @@
     font-weight: 700;
 }
 
+.map-dot {
+    display: block;
+    width: 14px;
+    height: 14px;
+    margin: 5px;
+    border: 2px solid var(--bg-secondary);
+    border-radius: var(--radius-full);
+    background: var(--text-secondary);
+    box-shadow: 0 1px 4px rgba(24, 24, 23, 0.35);
+}
+
+.leaflet-marker-icon:hover .map-dot,
+.leaflet-marker-icon:focus-visible .map-dot,
 .leaflet-marker-icon:hover .map-marker,
 .leaflet-marker-icon:focus-visible .map-marker {
     background: var(--bg-accent);
@@ -666,40 +683,115 @@
     color: var(--text-on-accent);
 }
 
-.places-layout {
+/* Judul selebar halaman, lalu kolom samping dan konten utama. */
+.section--list {
+    gap: 24px;
+}
+
+.page-split {
     display: grid;
     grid-template-columns: 264px minmax(0, 1fr);
     align-items: start;
     gap: 24px;
 }
 
-.places-filters {
+.page-split__side {
     position: sticky;
     top: 92px;
+    grid-column: 1;
 }
 
-.places-filters h2 {
-    margin: 0 0 14px;
+.page-split__side h2 {
+    margin: 0 0 12px;
     font-size: 1.1rem;
     font-weight: 700;
 }
 
+.page-split .policy-list {
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1.55;
+    list-style: none;
+}
+
+.page-split .policy-list__dot {
+    width: 6px;
+    height: 6px;
+    margin-top: 0.6em;
+}
+
+/* Cari WiFi: filter satu baris di atas, hasil memakai lebar penuh. */
+.places-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+
+.places-toolbar {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+}
+
+.places-filters .filter-panel {
+    padding: 14px 16px 16px;
+}
+
 .places-filters .filter-form {
-    gap: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px 18px;
 }
 
 .places-filters .field {
-    gap: 6px;
+    flex: 1 1 28%;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    min-width: 0;
+}
+
+.places-filters .field > span {
+    font-size: 0.88rem;
+    line-height: 1.4;
+}
+
+/* Label panjang dipotong, supaya semua isian tetap setinggi satu baris. */
+.places-filters .select-field__button {
+    display: block;
+    overflow: hidden;
+    min-height: 44px;
+    padding: 8px 36px 8px 14px;
+    font-size: 0.94rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .places-filters .checkbox-field {
-    padding: 4px 0;
+    min-height: 44px;
+    padding: 0;
+    gap: 8px;
+    white-space: nowrap;
+    font-size: 0.94rem;
     border: 0;
     background: none;
 }
 
 .places-filters .filter-form__actions {
-    gap: 8px;
+    margin-left: auto;
+}
+
+@media (min-width: 1180px) {
+    .places-filters .filter-form {
+        flex-wrap: nowrap;
+    }
+
+    .places-filters .field {
+        flex-basis: 0;
+    }
 }
 
 .places-filter-toggle {
@@ -710,6 +802,10 @@
     display: grid;
     gap: 16px;
     min-width: 0;
+}
+
+.place-grid--loading {
+    opacity: 0.55;
 }
 
 .empty-state .button {
@@ -1244,6 +1340,33 @@
 }
 
 /* ===== Tambah tempat ===== */
+.submit-panel {
+    padding: clamp(18px, 3vw, 28px);
+}
+
+.submit-locked {
+    display: grid;
+    gap: 20px;
+}
+
+.submit-locked__intro {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding-bottom: 24px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.submit-locked__intro h2 {
+    margin: 0;
+    font-size: 1.35rem;
+    font-weight: 700;
+}
+
+.submit-locked__intro .button {
+    margin-top: 8px;
+}
+
 .submit-form {
     gap: 28px;
 }
@@ -1357,15 +1480,6 @@
     .admin-metrics {
         grid-template-columns: repeat(4, minmax(0, 1fr));
     }
-
-    .section--submit {
-        align-items: start;
-    }
-
-    .section--submit .submit-copy {
-        position: sticky;
-        top: 96px;
-    }
 }
 
 @media (max-width: 899px) {
@@ -1454,13 +1568,21 @@
         font-size: 0.85rem;
     }
 
-    .places-layout,
+    .page-split,
     .detail-layout {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .places-filters {
+    .section--list,
+    .page-split {
+        gap: 16px;
+    }
+
+    .page-split__side {
         position: static;
+    }
+
+    .places-filters {
         display: none;
     }
 
@@ -1491,6 +1613,14 @@
 
     .detail-hero__media--photo {
         height: 220px;
+    }
+}
+
+/* HP: isian filter bertumpuk selebar layar. */
+@media (max-width: 719px) {
+    .places-filters .field,
+    .places-filters .filter-form__actions {
+        flex-basis: 100%;
     }
 }
 

@@ -13,7 +13,6 @@ import {
   localizeLabel,
   passwordSourceOptions,
 } from "../lib/constants";
-import { LoginGate } from "./LoginGate";
 import { SelectField } from "./FormControls";
 import { LocationPicker } from "./LocationPicker";
 import { compressReviewImage } from "../lib/browserImage";
@@ -22,6 +21,13 @@ import { useToast } from "./Toast";
 
 // Batas panjang alamat di server.
 const maxAddressLength = 180;
+
+// Dipakai formulir dan ringkasan yang tampil sebelum login.
+const formSteps = [
+  { number: 1, title: "Lokasi", description: "Pilih titik di peta, lalu alamat dan kecamatan terisi otomatis." },
+  { number: 2, title: "WiFi", description: "Isi yang kamu tahu saja. Password tidak wajib." },
+  { number: 3, title: "Fasilitas dan foto", description: "Centang yang benar-benar ada di lokasi." },
+];
 
 function FormStep({ number, title, description, children }) {
   return (
@@ -150,161 +156,173 @@ export function SubmitPlaceForm() {
     );
   }
 
+  if (auth.user === null) {
+    return (
+      <div className="submit-locked">
+        <div className="submit-locked__intro">
+          <h2>Masuk untuk mulai mengisi</h2>
+          <p>Masuk dulu supaya isian kamu tidak hilang. Setelah itu ada tiga bagian yang diisi.</p>
+          <button type="button" className="button button--primary" onClick={auth.signIn}>
+            Masuk dengan Google
+          </button>
+        </div>
+        {formSteps.map((step) => (
+          <FormStep key={step.number} {...step} />
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <div className="submit-panel">
-      <LoginGate {...auth} message="Masuk dulu sebelum mengisi, supaya isian kamu tidak hilang." />
-      {auth.user === null ? null : (
-      <form className="submit-form" onSubmit={handleSubmit}>
-        <FormStep number={1} title="Lokasi" description="Pilih titik di peta, lalu alamat dan kecamatan terisi otomatis.">
-          <LocationPicker onPick={handleLocationPick} />
+    <form className="submit-form" onSubmit={handleSubmit}>
+      <FormStep {...formSteps[0]}>
+        <LocationPicker onPick={handleLocationPick} />
+        <label className="field">
+          <span>Nama tempat</span>
+          <input name="name" value={form.name} onChange={updateField} minLength={3} maxLength={120} required />
+        </label>
+        <label className="field">
+          <span>Alamat</span>
+          <input name="address" value={form.address} onChange={updateField} minLength={6} maxLength={maxAddressLength} required />
+        </label>
+        <div className="submit-form__grid">
           <label className="field">
-            <span>Nama tempat</span>
-            <input name="name" value={form.name} onChange={updateField} minLength={3} maxLength={120} required />
+            <span>Kecamatan</span>
+            <input name="district" value={form.district} onChange={updateField} minLength={2} maxLength={80} required />
           </label>
-          <label className="field">
-            <span>Alamat</span>
-            <input name="address" value={form.address} onChange={updateField} minLength={6} maxLength={maxAddressLength} required />
-          </label>
-          <div className="submit-form__grid">
-            <label className="field">
-              <span>Kecamatan</span>
-              <input name="district" value={form.district} onChange={updateField} minLength={2} maxLength={80} required />
-            </label>
-            <div className="field">
-              <span>Kategori</span>
-              <SelectField
-                name="category"
-                ariaLabel="Kategori"
-                value={form.category}
-                onChange={updateField}
-                options={categoryOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
-              />
-            </div>
+          <div className="field">
+            <span>Kategori</span>
+            <SelectField
+              name="category"
+              ariaLabel="Kategori"
+              value={form.category}
+              onChange={updateField}
+              options={categoryOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
+            />
           </div>
-        </FormStep>
+        </div>
+      </FormStep>
 
-        <FormStep number={2} title="WiFi" description="Isi yang kamu tahu saja. Password tidak wajib.">
-          <div className="submit-form__grid">
-            <label className="field">
-              <span>Nama WiFi (SSID)</span>
-              <input name="wifiSsid" value={form.wifiSsid} onChange={updateField} placeholder="Contoh: CafeWiFi-5G" maxLength={32} />
-            </label>
+      <FormStep {...formSteps[1]}>
+        <div className="submit-form__grid">
+          <label className="field">
+            <span>Nama WiFi (SSID)</span>
+            <input name="wifiSsid" value={form.wifiSsid} onChange={updateField} placeholder="Contoh: CafeWiFi-5G" maxLength={32} />
+          </label>
+          <div className="field">
+            <span>Cara akses</span>
+            <SelectField
+              name="wifiAccessType"
+              ariaLabel="Cara akses"
+              value={form.wifiAccessType}
+              onChange={updateField}
+              options={accessTypeOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
+            />
+          </div>
+        </div>
+        <div className="submit-form__grid">
+          <label className="field">
+            <span>Password (opsional)</span>
+            <input name="wifiPassword" value={form.wifiPassword} onChange={updateField} placeholder="Hanya jika boleh dibagikan" maxLength={80} autoComplete="off" />
+          </label>
+          {form.wifiPassword ? (
             <div className="field">
-              <span>Cara akses</span>
+              <span>Sumber password (wajib)</span>
               <SelectField
-                name="wifiAccessType"
-                ariaLabel="Cara akses"
-                value={form.wifiAccessType}
+                name="passwordSource"
+                ariaLabel="Sumber password"
+                value={form.passwordSource}
                 onChange={updateField}
-                options={accessTypeOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
+                placeholder="Pilih sumber"
+                allowEmpty
+                options={passwordSourceOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
               />
+              {sourceMissing ? <small className="field-error" role="alert">Pilih dari mana password ini didapat.</small> : null}
             </div>
-          </div>
-          <div className="submit-form__grid">
-            <label className="field">
-              <span>Password (opsional)</span>
-              <input name="wifiPassword" value={form.wifiPassword} onChange={updateField} placeholder="Hanya jika boleh dibagikan" maxLength={80} autoComplete="off" />
-            </label>
-            {form.wifiPassword ? (
-              <div className="field">
-                <span>Sumber password (wajib)</span>
-                <SelectField
-                  name="passwordSource"
-                  ariaLabel="Sumber password"
-                  value={form.passwordSource}
-                  onChange={updateField}
-                  placeholder="Pilih sumber"
-                  allowEmpty
-                  options={passwordSourceOptions.map((item) => ({ value: item, label: localizeLabel(item) }))}
-                />
-                {sourceMissing ? <small className="field-error" role="alert">Pilih dari mana password ini didapat.</small> : null}
-              </div>
-            ) : null}
-          </div>
-          <label className="field">
-            <span>Catatan akses (opsional)</span>
-            <textarea name="accessNotes" value={form.accessNotes} onChange={updateField} maxLength={220} placeholder="Contoh: tanya kasir setelah pesan." />
-          </label>
-        </FormStep>
-
-        <FormStep number={3} title="Fasilitas dan foto" description="Centang yang benar-benar ada di lokasi.">
-          <div className="toggle-grid">
-            <ToggleCard name="wifiAvailable" checked={form.wifiAvailable} onChange={updateField} title="WiFi aktif" hint="Matikan kalau sedang tidak berfungsi." />
-            <ToggleCard name="hasPowerOutlets" checked={form.hasPowerOutlets} onChange={updateField} title="Colokan listrik" hint="Bisa dipakai pengunjung." />
-            <ToggleCard name="quietZone" checked={form.quietZone} onChange={updateField} title="Area tenang" hint="Nyaman untuk fokus atau rapat online." />
-            <ToggleCard name="open24Hours" checked={form.open24Hours} onChange={updateField} title="Buka 24 jam" hint="Termasuk malam hari." />
-          </div>
-          <label className="field">
-            <span>Jam buka (opsional)</span>
-            <input name="operatingHours" value={form.operatingHours} onChange={updateField} maxLength={180} placeholder="Contoh: Senin-Jumat 08:00-22:00" />
-          </label>
-          <label className="field">
-            <span>Foto tempat (opsional)</span>
-            <input type="file" accept="image/*" onChange={handleImageChange} />
-          </label>
-          {form.imageUrl ? (
-            <img className="submit-form__preview" src={form.imageUrl} alt="Pratinjau foto tempat" />
           ) : null}
-        </FormStep>
+        </div>
+        <label className="field">
+          <span>Catatan akses (opsional)</span>
+          <textarea name="accessNotes" value={form.accessNotes} onChange={updateField} maxLength={220} placeholder="Contoh: tanya kasir setelah pesan." />
+        </label>
+      </FormStep>
 
-        <details className="disclosure" onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
-          <summary>Detail tambahan (opsional)</summary>
-          <div className="disclosure__body">
-            <div className="submit-form__grid submit-form__grid--triple">
-              <label className="field">
-                <span>Unduh (Mbps)</span>
-                <input type="number" inputMode="decimal" min="0" max="1000" step="any" name="wifiSpeedMbps" value={form.wifiSpeedMbps} onChange={updateField} placeholder="45" />
-              </label>
-              <label className="field">
-                <span>Unggah (Mbps)</span>
-                <input type="number" inputMode="decimal" min="0" max="1000" step="any" name="uploadMbps" value={form.uploadMbps} onChange={updateField} placeholder="20" />
-              </label>
-              <label className="field">
-                <span>Ping (ms)</span>
-                <input type="number" inputMode="numeric" min="0" max="1000" step="1" name="pingMs" value={form.pingMs} onChange={updateField} placeholder="12" />
-              </label>
-            </div>
-            <div className="submit-form__grid">
-              <div className="field">
-                <span>Band WiFi</span>
-                <SelectField
-                  name="wifiBand"
-                  ariaLabel="Band WiFi"
-                  value={form.wifiBand}
-                  onChange={updateField}
-                  options={bandOptions.map((band) => ({ value: band, label: band === "auto" ? "Tidak tahu" : band }))}
-                />
-              </div>
-              <label className="field">
-                <span>Suasana</span>
-                <input name="ambienceLabel" value={form.ambienceLabel} onChange={updateField} maxLength={40} placeholder="Contoh: santai, ramai saat sore" />
-              </label>
+      <FormStep {...formSteps[2]}>
+        <div className="toggle-grid">
+          <ToggleCard name="wifiAvailable" checked={form.wifiAvailable} onChange={updateField} title="WiFi aktif" hint="Matikan kalau sedang tidak berfungsi." />
+          <ToggleCard name="hasPowerOutlets" checked={form.hasPowerOutlets} onChange={updateField} title="Colokan listrik" hint="Bisa dipakai pengunjung." />
+          <ToggleCard name="quietZone" checked={form.quietZone} onChange={updateField} title="Area tenang" hint="Nyaman untuk fokus atau rapat online." />
+          <ToggleCard name="open24Hours" checked={form.open24Hours} onChange={updateField} title="Buka 24 jam" hint="Termasuk malam hari." />
+        </div>
+        <label className="field">
+          <span>Jam buka (opsional)</span>
+          <input name="operatingHours" value={form.operatingHours} onChange={updateField} maxLength={180} placeholder="Contoh: Senin-Jumat 08:00-22:00" />
+        </label>
+        <label className="field">
+          <span>Foto tempat (opsional)</span>
+          <input type="file" accept="image/*" onChange={handleImageChange} />
+        </label>
+        {form.imageUrl ? (
+          <img className="submit-form__preview" src={form.imageUrl} alt="Pratinjau foto tempat" />
+        ) : null}
+      </FormStep>
+
+      <details className="disclosure" onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
+        <summary>Detail tambahan (opsional)</summary>
+        <div className="disclosure__body">
+          <div className="submit-form__grid submit-form__grid--triple">
+            <label className="field">
+              <span>Unduh (Mbps)</span>
+              <input type="number" inputMode="decimal" min="0" max="1000" step="any" name="wifiSpeedMbps" value={form.wifiSpeedMbps} onChange={updateField} placeholder="45" />
+            </label>
+            <label className="field">
+              <span>Unggah (Mbps)</span>
+              <input type="number" inputMode="decimal" min="0" max="1000" step="any" name="uploadMbps" value={form.uploadMbps} onChange={updateField} placeholder="20" />
+            </label>
+            <label className="field">
+              <span>Ping (ms)</span>
+              <input type="number" inputMode="numeric" min="0" max="1000" step="1" name="pingMs" value={form.pingMs} onChange={updateField} placeholder="12" />
+            </label>
+          </div>
+          <div className="submit-form__grid">
+            <div className="field">
+              <span>Band WiFi</span>
+              <SelectField
+                name="wifiBand"
+                ariaLabel="Band WiFi"
+                value={form.wifiBand}
+                onChange={updateField}
+                options={bandOptions.map((band) => ({ value: band, label: band === "auto" ? "Tidak tahu" : band }))}
+              />
             </div>
             <label className="field">
-              <span>Patokan lokasi</span>
-              <textarea name="mapContext" value={form.mapContext} onChange={updateField} maxLength={180} placeholder="Contoh: lantai 2, seberang gerbang kampus." />
+              <span>Suasana</span>
+              <input name="ambienceLabel" value={form.ambienceLabel} onChange={updateField} maxLength={40} placeholder="Contoh: santai, ramai saat sore" />
             </label>
-            {form.imageUrl ? null : (
-              <div className="field">
-                <span>Warna kartu saat belum ada foto</span>
-                <SelectField
-                  name="imageTone"
-                  ariaLabel="Warna kartu"
-                  value={form.imageTone}
-                  onChange={updateField}
-                  options={imageToneOptions.map((tone) => ({ value: tone, label: imageToneLabels[tone] || tone }))}
-                />
-              </div>
-            )}
-            <ToggleCard name="isHype" checked={form.isHype} onChange={updateField} title="Batasi SSID dan password" hint="Hanya pengguna yang sudah masuk yang bisa melihatnya." />
           </div>
-        </details>
+          <label className="field">
+            <span>Patokan lokasi</span>
+            <textarea name="mapContext" value={form.mapContext} onChange={updateField} maxLength={180} placeholder="Contoh: lantai 2, seberang gerbang kampus." />
+          </label>
+          {form.imageUrl ? null : (
+            <div className="field">
+              <span>Warna kartu saat belum ada foto</span>
+              <SelectField
+                name="imageTone"
+                ariaLabel="Warna kartu"
+                value={form.imageTone}
+                onChange={updateField}
+                options={imageToneOptions.map((tone) => ({ value: tone, label: imageToneLabels[tone] || tone }))}
+              />
+            </div>
+          )}
+          <ToggleCard name="isHype" checked={form.isHype} onChange={updateField} title="Batasi SSID dan password" hint="Hanya pengguna yang sudah masuk yang bisa melihatnya." />
+        </div>
+      </details>
 
-        <button type="submit" className="button button--primary submit-form__send" disabled={submitting}>
-          {submitting ? "Mengirim..." : "Kirim untuk ditinjau"}
-        </button>
-      </form>
-      )}
-    </div>
+      <button type="submit" className="button button--primary submit-form__send" disabled={submitting}>
+        {submitting ? "Mengirim..." : "Kirim untuk ditinjau"}
+      </button>
+    </form>
   );
 }
