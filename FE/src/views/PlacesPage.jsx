@@ -17,6 +17,7 @@ import {
   PlaceCard,
 } from "../components/ui";
 import { FilterSelect } from "../components/FilterSelect";
+import { PlacesMap } from "../components/PlacesMap";
 
 const emptyState = {
   loading: true,
@@ -50,13 +51,22 @@ function buildQueryString(filters) {
   return next.toString();
 }
 
+function placesUrl(filters, view) {
+  const query = new URLSearchParams(buildQueryString(filters));
+  if (view === "peta") query.set("view", view);
+  const qs = query.toString();
+  return `/places${qs ? `?${qs}` : ""}`;
+}
+
 export function PlacesPage({
   filters: initialFilters = defaultFilters,
   initialState = emptyState,
+  initialView = "daftar",
 }) {
   const router = useRouter();
   const [filters, setFilters] = useState(initialFilters);
   const [state, setState] = useState(initialState);
+  const [view, setView] = useState(initialView);
   const [showFilters, setShowFilters] = useState(false);
   const [fetchId, setFetchId] = useState(0);
   const isFirstRender = useRef(true);
@@ -131,8 +141,7 @@ export function PlacesPage({
   }, [fetchId, filters, offset]);
 
   function updateFilters(nextFilters) {
-    const qs = buildQueryString(nextFilters);
-    router.replace(`/places${qs ? `?${qs}` : ""}`, { scroll: false });
+    router.replace(placesUrl(nextFilters, view), { scroll: false });
     setFilters(nextFilters);
     setFetchId((id) => id + 1);
     setShowFilters(false);
@@ -161,12 +170,17 @@ export function PlacesPage({
     updateFilters({ ...defaultFilters });
   }
 
+  // Disimpan di URL supaya tetap di peta saat kembali dari halaman detail.
+  function changeView(nextView) {
+    setView(nextView);
+    router.replace(placesUrl(filters, nextView), { scroll: false });
+  }
+
   function goToPage(direction) {
     const nextOffset =
       direction === "next" ? offset + pageSize : Math.max(0, offset - pageSize);
     const nextFilters = { ...filters, offset: nextOffset };
-    const qs = buildQueryString(nextFilters);
-    router.replace(`/places${qs ? `?${qs}` : ""}`, { scroll: true });
+    router.replace(placesUrl(nextFilters, view), { scroll: true });
     setFilters(nextFilters);
     setFetchId((id) => id + 1);
   }
@@ -185,16 +199,22 @@ export function PlacesPage({
           <p className="results-count" role="status">
             {state.loading ? "Memuat..." : `${state.total} tempat ditemukan`}
           </p>
-          <button
-            type="button"
-            className="button button--small places-filter-toggle"
-            aria-expanded={showFilters}
-            aria-controls="filter-tempat"
-            onClick={() => setShowFilters((c) => !c)}
-          >
-            <i className="hgi-stroke hgi-filter-horizontal" aria-hidden="true" />
-            {showFilters ? "Tutup filter" : activeFilters.length ? `Filter (${activeFilters.length})` : "Filter"}
-          </button>
+          <div className="places-header__actions">
+            <div className="segmented" role="group" aria-label="Tampilan hasil">
+              <button type="button" aria-pressed={view === "daftar"} onClick={() => changeView("daftar")}>Daftar</button>
+              <button type="button" aria-pressed={view === "peta"} onClick={() => changeView("peta")}>Peta</button>
+            </div>
+            <button
+              type="button"
+              className="button button--small places-filter-toggle"
+              aria-expanded={showFilters}
+              aria-controls="filter-tempat"
+              onClick={() => setShowFilters((c) => !c)}
+            >
+              <i className="hgi-stroke hgi-filter-horizontal" aria-hidden="true" />
+              {showFilters ? "Tutup filter" : activeFilters.length ? `Filter (${activeFilters.length})` : "Filter"}
+            </button>
+          </div>
         </div>
 
         {activeFilters.length ? (
@@ -271,56 +291,60 @@ export function PlacesPage({
           </aside>
 
           {/* Results */}
-          <div className="places-results">
-            {state.error ? (
-              <InfoBanner tone="danger">{state.error}</InfoBanner>
-            ) : null}
-            {state.loading ? (
-              <LoadingGrid />
-            ) : state.error ? null : state.items.length ? (
-              <div className="place-grid">
-                {state.items.map((place) => (
-                  <PlaceCard key={place.id} place={place} />
-                ))}
-              </div>
-            ) : (
-              <EmptyState
-                title="Tidak ada tempat yang cocok"
-                description="Coba hapus sebagian filter, atau tambahkan tempat yang kamu tahu."
-                action={
-                  activeFilters.length ? (
-                    <button type="button" className="button button--primary" onClick={resetFilters}>
-                      Hapus semua filter
-                    </button>
-                  ) : null
-                }
-              />
-            )}
+          {view === "peta" ? (
+            <PlacesMap filters={filters} />
+          ) : (
+            <div className="places-results">
+              {state.error ? (
+                <InfoBanner tone="danger">{state.error}</InfoBanner>
+              ) : null}
+              {state.loading ? (
+                <LoadingGrid />
+              ) : state.error ? null : state.items.length ? (
+                <div className="place-grid">
+                  {state.items.map((place) => (
+                    <PlaceCard key={place.id} place={place} />
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  title="Tidak ada tempat yang cocok"
+                  description="Coba hapus sebagian filter, atau tambahkan tempat yang kamu tahu."
+                  action={
+                    activeFilters.length ? (
+                      <button type="button" className="button button--primary" onClick={resetFilters}>
+                        Hapus semua filter
+                      </button>
+                    ) : null
+                  }
+                />
+              )}
 
-            {totalPages > 1 ? (
-              <nav className="pagination" aria-label="Halaman">
-                <button
-                  type="button"
-                  className="button button--ghost button--small"
-                  onClick={() => goToPage("prev")}
-                  disabled={!hasPrev}
-                >
-                  Sebelumnya
-                </button>
-                <span className="pagination__info">
-                  Halaman {currentPage} dari {totalPages}
-                </span>
-                <button
-                  type="button"
-                  className="button button--ghost button--small"
-                  onClick={() => goToPage("next")}
-                  disabled={!hasNext}
-                >
-                  Selanjutnya
-                </button>
-              </nav>
-            ) : null}
-          </div>
+              {totalPages > 1 ? (
+                <nav className="pagination" aria-label="Halaman">
+                  <button
+                    type="button"
+                    className="button button--ghost button--small"
+                    onClick={() => goToPage("prev")}
+                    disabled={!hasPrev}
+                  >
+                    Sebelumnya
+                  </button>
+                  <span className="pagination__info">
+                    Halaman {currentPage} dari {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button--ghost button--small"
+                    onClick={() => goToPage("next")}
+                    disabled={!hasNext}
+                  >
+                    Selanjutnya
+                  </button>
+                </nav>
+              ) : null}
+            </div>
+          )}
         </div>
       </section>
     </main>

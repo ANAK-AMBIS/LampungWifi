@@ -44,3 +44,12 @@ export function getCurrentPosition(opts = {}) {
     }, opts);
   });
 }
+
+/** Tempat yang punya titik lokasi. Koordinat kosong tidak boleh jadi titik 0,0. */
+export function withCoordinates(places) {
+  return places.flatMap((place) => {
+    if (place.latitude == null || place.longitude == null || place.latitude === "" || place.longitude === "") return [];
+    const position = [Number(place.latitude), Number(place.longitude)];
+    return position.every(Number.isFinite) ? [{ place, position }] : [];
+  });
+}
