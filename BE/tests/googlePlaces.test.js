@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
-import { createGooglePlaces } from "../src/googlePlaces.js";
+import { isSameName, matchCandidate } from "../src/googleMatch.js";
+import { createGooglePlaces, pickPhoto } from "../src/googlePlaces.js";
 
 process.env.NODE_ENV = "test";
 process.env.ADMIN_TOKEN = "test-admin-token";
@@ -59,6 +60,60 @@ describe("createGooglePlaces", () => {
     const fetchImpl = fakeGoogle([photo]);
     expect(await createGooglePlaces({ fetchImpl }).getPhoto(GOOGLE_ID)).toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("pencocokan kafe", () => {
+  const place = { name: "Nuju Coffee Kedaton", latitude: -5.37661, longitude: 105.2486 };
+  const good = {
+    id: GOOGLE_ID,
+    name: "Nuju Coffee - Kedaton",
+    location: { latitude: -5.3767, longitude: 105.2487 },
+    types: ["coffee_shop", "food"],
+    businessStatus: "OPERATIONAL",
+  };
+
+  it("menerima nama dan lokasi yang sama", () => {
+    expect(matchCandidate(place, [good]).match.id).toBe(GOOGLE_ID);
+  });
+
+  it.each([
+    ["nama lain", { name: "Kopi Kenangan Kedaton" }],
+    ["cabang yang jauh", { location: { latitude: -5.42, longitude: 105.2487 } }],
+    ["sudah tutup", { businessStatus: "CLOSED_PERMANENTLY" }],
+    ["bukan kafe", { types: ["clothing_store"] }],
+    ["tanpa lokasi", { location: undefined }],
+  ])("menolak %s", (_label, change) => {
+    const result = matchCandidate(place, [{ ...good, ...change }]);
+    expect(result.match).toBeNull();
+    expect(result.reason).toBeTruthy();
+  });
+
+  it("menolak kalau ada dua calon yang sama kuat", () => {
+    expect(matchCandidate(place, [good, { ...good, id: "lain" }]).match).toBeNull();
+  });
+
+  it("tidak menganggap kata umum sebagai bukti", () => {
+    expect(isSameName("Kedai Kopi", "Kedai Kopi Tole")).toBe(false);
+    expect(isSameName("El's Coffee House", "Els Coffee")).toBe(true);
+  });
+});
+
+describe("pemilihan foto", () => {
+  const make = (name, widthPx, heightPx, author) => ({
+    name, widthPx, heightPx, authorAttributions: [{ displayName: author }],
+  });
+
+  it("mendahulukan foto dari kafenya, lalu urutan Google", () => {
+    const visitor = make("a", 4000, 3000, "Sari");
+    const owner = make("b", 4000, 3000, "Nuju Coffee");
+    expect(pickPhoto([visitor, owner], "Nuju Coffee").name).toBe("b");
+    expect(pickPhoto([visitor], "Nuju Coffee").name).toBe("a");
+  });
+
+  it("melewati foto tegak dan foto kecil", () => {
+    expect(pickPhoto([make("a", 3000, 4000, "Nuju Coffee"), make("b", 800, 500, "x")], "Nuju Coffee")).toBeNull();
+    expect(pickPhoto(undefined, "Nuju Coffee")).toBeNull();
   });
 });
 

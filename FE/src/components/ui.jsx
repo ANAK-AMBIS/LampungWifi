@@ -64,6 +64,8 @@ export function PlaceCard({ place }) {
           <span className="place-card__speed">
             <strong>{formatMbps(place.wifi_speed_mbps)}</strong> Mbps
           </span>
+        ) : place.wifi_available === false ? (
+          <span className="place-card__speed place-card__speed--unknown">WiFi belum pasti</span>
         ) : null}
       </div>
       <div className="place-card__body">

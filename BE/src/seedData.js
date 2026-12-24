@@ -1,3 +1,5 @@
+import { osmCafes } from "./osmCafes.js";
+
 export const seedUsers = [
   {
     id: 1,
@@ -302,6 +304,7 @@ export const seedPlaces = [
     created_at: "2026-05-08T18:20:00.000Z",
     updated_at: "2026-05-10T08:20:00.000Z",
   },
+  ...osmCafes,
 ];
 
 export const seedReviews = [

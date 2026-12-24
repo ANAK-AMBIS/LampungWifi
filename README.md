@@ -111,6 +111,7 @@ Dari root repo:
 | `npm run lint` | ESLint di FE dan BE |
 | `npm run test` | Vitest di FE dan BE |
 | `npm run db:seed` | Seed PostgreSQL |
+| `npm run google:match -w BE` | Cari Place ID Google Maps untuk kafe (10 dulu; tambahkan `-- --all` untuk semua). Butuh `GOOGLE_PLACES_API_KEY`. |
 | `npm run mobile:build` | Build APK debug Android (Windows) |
 | `npm run mobile:install` | Pasang APK debug ke emulator/HP yang terhubung (Windows) |
 

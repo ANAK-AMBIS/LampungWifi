@@ -24,7 +24,7 @@ export function readFilters(searchParams: SearchParamsLike | null | undefined): 
     speed: readParam(searchParams, "speed") || "all",
     outlets: readParam(searchParams, "outlets") === "true",
     open24: readParam(searchParams, "open24") === "true",
-    wifi: readParam(searchParams, "wifi") !== "false",
+    wifi: readParam(searchParams, "wifi") === "true",
     offset: parseInt(readParam(searchParams, "offset") ?? "0", 10) || 0,
   };
 }

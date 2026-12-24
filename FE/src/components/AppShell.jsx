@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import {
+  FooterLink,
   MainNav,
   MobileTabbar,
   ScrollOnRouteChange,
@@ -11,6 +12,15 @@ import {
 import { appVersion } from "../lib/version";
 
 const footerSections = [
+  {
+    title: "Cari cepat",
+    wide: true,
+    links: [
+      { href: "/places?speed=fast", label: "50 Mbps ke atas" },
+      { href: "/places?outlets=true", label: "Ada colokan" },
+      { href: "/places?open24=true", label: "Buka 24 jam" },
+    ],
+  },
   {
     title: "Jelajahi",
     links: [
@@ -55,19 +65,22 @@ export function AppShell({ children }) {
           <div className="footer__main">
             <div className="footer__brand">
               <h3>BalamWiFi</h3>
-              <p>Temukan tempat untuk bekerja, nongkrong, dan terhubung dengan WiFi terpercaya.</p>
+              <p className="footer__tagline">
+                <span>Temukan tempatmu terhubung.</span>
+                <span>Bandar Lampung, selalu online.</span>
+              </p>
             </div>
-            <p className="footer__tagline">
-              <span>Temukan tempatmu terhubung.</span>
-              <span>Bandar Lampung, selalu online.</span>
-            </p>
             {footerSections.map((section) => (
-              <nav key={section.title} className="footer__nav" aria-label={section.title}>
+              <nav
+                key={section.title}
+                className={`footer__nav${section.wide ? " footer__nav--wide" : ""}`}
+                aria-label={section.title}
+              >
                 <h4>{section.title}</h4>
                 {section.links.map((link) => (
-                  <Link key={link.href} href={link.href}>
+                  <FooterLink key={link.href} href={link.href}>
                     {link.label}
-                  </Link>
+                  </FooterLink>
                 ))}
               </nav>
             ))}

@@ -12,7 +12,17 @@ import { InfoBanner } from "./ui";
 
 const CITY_CENTER = [-5.427, 105.2615];
 // Batas tertinggi yang diterima API untuk sekali minta.
-const MAX_PLACES = 100;
+const PAGE_SIZE = 100;
+
+async function getAllPlaces(filters, signal) {
+  const query = { ...filtersToQuery(filters), limit: PAGE_SIZE, signal };
+  const first = await getPlaces({ ...query, offset: 0 });
+  const total = first.meta.total ?? first.data.length;
+  const offsets = [];
+  for (let offset = PAGE_SIZE; offset < total; offset += PAGE_SIZE) offsets.push(offset);
+  const rest = await Promise.all(offsets.map((offset) => getPlaces({ ...query, offset })));
+  return [first, ...rest].flatMap((page) => page.data);
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -29,6 +39,7 @@ function popupContent(place, openPlace) {
     element("span", "", localizeLabel(place.category)),
   );
   if (place.address) root.append(element("span", "", place.address));
+  if (place.wifi_available === false) root.append(element("span", "", "WiFi belum pasti"));
   const link = element("a", "button button--primary button--small", "Lihat detail");
   link.href = `/places/${place.id}`;
   link.addEventListener("click", (event) => {
@@ -45,7 +56,7 @@ export function PlacesMap({ filters }) {
   const router = useRouter();
   const containerRef = useRef(null);
   const [map, setMap] = useState(null);
-  const [state, setState] = useState({ loading: true, error: "", items: [], total: 0 });
+  const [state, setState] = useState({ loading: true, error: "", items: [] });
 
   useEffect(() => {
     let instance = null;
@@ -53,7 +64,7 @@ export function PlacesMap({ filters }) {
     import("leaflet")
       .then((L) => {
         if (disposed) return;
-        instance = L.map(containerRef.current, { center: CITY_CENTER, zoom: 12, scrollWheelZoom: false });
+        instance = L.map(containerRef.current, { center: CITY_CENTER, zoom: 12, zoomSnap: 0.5, scrollWheelZoom: false });
         L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
           maxZoom: 19,
           attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -71,12 +82,12 @@ export function PlacesMap({ filters }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    getPlaces({ ...filtersToQuery(filters), limit: MAX_PLACES, offset: 0, signal: controller.signal })
-      .then(({ data, meta }) => {
-        if (!controller.signal.aborted) setState({ loading: false, error: "", items: data, total: meta.total ?? data.length });
+    getAllPlaces(filters, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setState({ loading: false, error: "", items });
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setState({ loading: false, error: error.message, items: [], total: 0 });
+        if (!controller.signal.aborted) setState({ loading: false, error: error.message, items: [] });
       });
     return () => controller.abort();
   }, [filters]);
@@ -86,9 +97,18 @@ export function PlacesMap({ filters }) {
     const { L, instance } = map;
     const layer = L.featureGroup();
     for (const { place, position } of withCoordinates(state.items)) {
-      const label = element("span", "map-marker", place.wifi_speed_mbps ? formatMbps(place.wifi_speed_mbps) : "WiFi");
+      // Titik kecil untuk yang WiFi-nya belum pasti, supaya peta tidak penuh label.
+      const icon = place.wifi_available === false
+        ? { html: element("span", "map-dot"), iconSize: [24, 24] }
+        : {
+            html: element("span", "map-marker", place.wifi_speed_mbps ? formatMbps(place.wifi_speed_mbps) : "WiFi"),
+            iconSize: [52, 36],
+            iconAnchor: [26, 40],
+            popupAnchor: [0, -36],
+          };
       L.marker(position, {
-        icon: L.divIcon({ className: "", html: label, iconSize: [52, 36], iconAnchor: [26, 40], popupAnchor: [0, -36] }),
+        icon: L.divIcon({ className: "", ...icon }),
+        zIndexOffset: place.wifi_available === false ? 0 : 1000,
         title: place.name,
         alt: place.name,
         riseOnHover: true,
@@ -98,13 +118,14 @@ export function PlacesMap({ filters }) {
     }
     layer.addTo(instance);
     if (layer.getLayers().length) {
-      instance.fitBounds(layer.getBounds(), { padding: [48, 48], maxZoom: 15 });
+      instance.fitBounds(layer.getBounds(), { padding: [28, 28], maxZoom: 15 });
     }
     return () => layer.remove();
   }, [map, state.items, router]);
 
   const shown = withCoordinates(state.items).length;
   const missing = state.items.length - shown;
+  const hasUnknown = state.items.some((place) => place.wifi_available === false);
 
   return (
     <div className="places-map">
@@ -115,8 +136,8 @@ export function PlacesMap({ filters }) {
           ? "Memuat tempat..."
           : [
               shown ? "Angka di peta adalah kecepatan unduh dalam Mbps." : !state.error && "Tidak ada tempat yang bisa ditampilkan di peta.",
+              hasUnknown && "Titik kecil: WiFi belum pasti.",
               missing > 0 && `${missing} tempat belum punya titik lokasi.`,
-              state.total > state.items.length && `Menampilkan ${state.items.length} dari ${state.total} tempat, persempit dengan filter.`,
             ].filter(Boolean).join(" ")}
       </p>
     </div>
