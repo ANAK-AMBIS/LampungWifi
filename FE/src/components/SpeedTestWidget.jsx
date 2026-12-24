@@ -320,142 +320,125 @@ export function SpeedTestWidget({ place, placeId: placeIdProp, initialStats, ini
   const jitterDisplay = live.jitter != null ? `${Number(live.jitter).toFixed(1)} ms` : "-";
 
   const ssidGateOk = effectiveSsids.length > 0 && selectedSsid && effectiveSsids.includes(selectedSsid) && confirmConnected;
-  const geoOk = geo.status === "ok" && geo.distance != null && geo.distance <= MAX_DISTANCE_M;
   const canStart = auth.user && ssidGateOk && hasCoords && effectiveSsids.length > 0 && !isRunning;
 
   return (
     <article className="panel">
       <SectionHeader
-        title="Speedtest Cloudflare"
-        description={`Hanya bisa di ${formatDistance(MAX_DISTANCE_M)} dari lokasi & harus terhubung ke SSID terverifikasi. Kuota ~40 MB. Hasil masuk avg 30 hari.`}
-        action={stats ? <StatusPill tone="muted">{stats.count ?? 0} tes (30h)</StatusPill> : null}
+        title="Tes kecepatan"
+        description={`Ukur WiFi langsung dari lokasi. Kamu harus berada dalam ${formatDistance(MAX_DISTANCE_M)} dan terhubung ke WiFi tempat ini.`}
+        action={stats?.count ? <StatusPill tone="muted">{stats.count} tes dalam 30 hari</StatusPill> : null}
       />
 
-      {/* SSID + Geofence hygiene */}
-      <div style={{ display: "grid", gap: 10, marginBottom: 12, padding: 12, border: "1px solid #e5e7eb", borderRadius: 8, background: "#f9fafb" }}>
-        <div style={{ fontWeight: 600, fontSize: 13 }}>Verifikasi lokasi & WiFi (wajib)</div>
+      {stats?.count ? (
+        <dl className="speed-summary">
+          <div><dt>Rata-rata unduh</dt><dd>{stats.avg_download != null ? <>{formatMbps(stats.avg_download)} <small>Mbps</small></> : "-"}</dd></div>
+          <div><dt>Rata-rata unggah</dt><dd>{stats.avg_upload != null ? <>{formatMbps(stats.avg_upload)} <small>Mbps</small></> : "-"}</dd></div>
+          <div><dt>Rata-rata ping</dt><dd>{stats.avg_ping != null ? <>{Math.round(stats.avg_ping)} <small>ms</small></> : "-"}</dd></div>
+        </dl>
+      ) : null}
 
-        {!hasCoords ? (
-          <InfoBanner tone="danger">Koordinat tempat belum diatur, jadi speedtest diblok. Admin perlu isi latitude/longitude.</InfoBanner>
-        ) : null}
-
-        {effectiveSsids.length === 0 ? (
-          <InfoBanner tone="danger">Belum ada SSID terverifikasi untuk lokasi ini, jadi speedtest diblok. Admin perlu approve SSID dulu.</InfoBanner>
-        ) : (
-          <>
+      {!hasCoords ? (
+        <InfoBanner>Tes belum tersedia karena koordinat tempat ini belum diisi admin.</InfoBanner>
+      ) : effectiveSsids.length === 0 ? (
+        <InfoBanner>Tes belum tersedia karena belum ada SSID yang disetujui admin untuk tempat ini.</InfoBanner>
+      ) : !auth.user ? (
+        <LoginGate {...auth} message="Masuk dulu untuk menjalankan tes kecepatan." />
+      ) : (
+        <>
+          <div className="speedtest-gate speedtest-steps">
             <label className="field">
-              <span>SSID yang kamu pakai sekarang *</span>
+              <span>1. WiFi yang kamu pakai sekarang</span>
               <select value={selectedSsid} onChange={(e) => setSelectedSsid(e.target.value)} required>
                 <option value="">Pilih SSID</option>
                 {effectiveSsids.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
-              <small style={{ color: "var(--text-secondary)" }}>Hanya SSID terverifikasi untuk {place?.name ?? "lokasi ini"}: {effectiveSsids.join(", ")}</small>
             </label>
-            <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+            <label className="speedtest-gate__check">
               <input type="checkbox" checked={confirmConnected} onChange={(e) => setConfirmConnected(e.target.checked)} />
-              <span>Saya terhubung ke <strong>{selectedSsid || "SSID terpilih"}</strong> sekarang</span>
+              <span>2. Saya sudah terhubung ke <strong>{selectedSsid || "WiFi yang dipilih"}</strong></span>
             </label>
-          </>
-        )}
-
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <button type="button" className="button button--ghost button--small" onClick={checkLocation} disabled={checkingGeo || !hasCoords || !auth.user}>
-            {checkingGeo ? "Memeriksa..." : geo.status === "ok" ? "Cek ulang lokasi" : "Cek lokasi"}
-          </button>
-          {geo.status !== "idle" ? (
-            <small style={{ color: geo.status === "ok" ? "#245f3c" : geo.status === "out" || geo.status === "error" ? "#833333" : "var(--text-secondary)" }}>
-              {geo.status === "checking" ? "Memeriksa lokasi..." : null}
-              {geo.status === "ok" ? `✓ ${formatDistance(geo.distance)} dari lokasi (±${geo.accuracy != null ? Math.round(geo.accuracy) + "m" : "?"})` : null}
-              {geo.status === "out" ? `✗ ${formatDistance(geo.distance)}, di luar ${formatDistance(MAX_DISTANCE_M)}` : null}
-              {geo.status === "error" ? `✗ ${geo.error}` : null}
-            </small>
-          ) : <small style={{ color: "var(--text-secondary)" }}>Wajib dalam {formatDistance(MAX_DISTANCE_M)} dari lokasi. Aktifkan GPS & izin lokasi.</small>}
-        </div>
-        {geo.accuracy != null && geo.accuracy > 80 ? <small style={{ color: "#d97706" }}>Akurasi rendah (±{Math.round(geo.accuracy)}m). Coba di luar ruangan / dekat jendela untuk hasil akurat.</small> : null}
-      </div>
-
-      {/* Live gauge */}
-      <div className="quality-grid" style={{ marginBottom: 12 }}>
-        <MetricTile label="Download" value={dlDisplay} />
-        <MetricTile label="Upload" value={ulDisplay} />
-        <MetricTile label="Ping" value={pingDisplay} />
-        <MetricTile label="Jitter" value={jitterDisplay} />
-      </div>
-
-      {/* Progress */}
-      {status !== "idle" ? (
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ height: 8, background: "#e5e7eb", borderRadius: 999, overflow: "hidden" }}>
-            <div style={{ width: `${live.progress}%`, height: "100%", background: status === "error" ? "#833333" : status === "finished" ? "#245f3c" : "var(--bg-accent)", transition: "width 0.4s" }} />
+            <div className="speedtest-gate__row">
+              <button type="button" className="button button--small" onClick={checkLocation} disabled={checkingGeo}>
+                {checkingGeo ? "Memeriksa..." : geo.status === "ok" ? "Cek ulang lokasi" : "3. Cek lokasi"}
+              </button>
+              <span role="status" className={`speedtest-gate__status${geo.status === "ok" ? " speedtest-gate__status--ok" : geo.status === "out" || geo.status === "error" ? " speedtest-gate__status--bad" : ""}`}>
+                {geo.status === "idle" ? "Izinkan akses lokasi saat diminta browser." : null}
+                {geo.status === "checking" ? "Memeriksa lokasi..." : null}
+                {geo.status === "ok" ? `${formatDistance(geo.distance)} dari lokasi, siap dites` : null}
+                {geo.status === "out" ? `${formatDistance(geo.distance)} dari lokasi, terlalu jauh` : null}
+                {geo.status === "error" ? geo.error : null}
+              </span>
+            </div>
+            {geo.accuracy != null && geo.accuracy > 80 ? <small className="speedtest-gate__status speedtest-gate__status--warn">Akurasi lokasi rendah (±{Math.round(geo.accuracy)} m). Coba dekat jendela atau di luar ruangan.</small> : null}
           </div>
-          <small style={{ color: "var(--text-secondary)" }}>{live.phase} {isRunning ? `${live.progress}%` : ""} {status === "paused" ? "(dijeda)" : ""} {status === "checking" ? "(memeriksa lokasi)" : ""}</small>
-        </div>
-      ) : null}
 
-      {/* 30d avg */}
-      {stats ? (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-          <StatusPill tone="info">Avg 30h: {stats.avg_download != null ? `${formatMbps(stats.avg_download)} ↓` : "-"} </StatusPill>
-          <StatusPill tone="info">{stats.avg_upload != null ? `${formatMbps(stats.avg_upload)} ↑` : "- up"}</StatusPill>
-          <StatusPill tone="muted">{stats.avg_ping != null ? `${Math.round(stats.avg_ping)} ms` : "- ping"}</StatusPill>
-          <small style={{ color: "var(--text-secondary)", alignSelf: "center" }}>{stats.total != null ? `${stats.total} total` : ""} {stats.last_test_at ? `• terakhir ${formatDate(stats.last_test_at)}` : ""}</small>
-        </div>
-      ) : null}
+          {status !== "idle" ? (
+            <>
+              <div className="quality-grid speedtest-gauge">
+                <MetricTile label="Unduh" value={dlDisplay} />
+                <MetricTile label="Unggah" value={ulDisplay} />
+                <MetricTile label="Ping" value={pingDisplay} />
+                <MetricTile label="Jitter" value={jitterDisplay} />
+              </div>
+              <div className="speedtest-progress">
+                <div className="speedtest-progress__track" role="progressbar" aria-label="Kemajuan tes" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(live.progress)}>
+                  <div className={`speedtest-progress__bar${status === "error" ? " speedtest-progress__bar--error" : status === "finished" ? " speedtest-progress__bar--done" : ""}`} style={{ width: `${live.progress}%` }} />
+                </div>
+                <span className="speedtest-progress__label">{live.phase} {isRunning ? `${live.progress}%` : ""} {status === "paused" ? "(dijeda)" : ""} {status === "checking" ? "(memeriksa lokasi)" : ""}</span>
+              </div>
+            </>
+          ) : null}
 
-      {msg.text ? <InfoBanner tone={msg.tone} style={{ marginBottom: 12 }}>{msg.text}</InfoBanner> : null}
-      <LoginGate {...auth} />
+          {msg.text ? <InfoBanner tone={msg.tone} style={{ marginBottom: 12 }}>{msg.text}</InfoBanner> : null}
 
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-        {status === "idle" || status === "finished" || status === "error" || status === "checking" ? (
-          <button
-            type="button"
-            className="button button--primary"
-            onClick={startTest}
-            disabled={!canStart || checkingGeo}
-            title={!auth.user ? "Login dulu" : !ssidGateOk ? "Pilih SSID & centang konfirmasi" : !geoOk ? "Cek lokasi dulu (harus dalam 150m)" : ""}
-          >
-            {status === "finished" ? "Tes Lagi" : status === "error" ? "Coba Lagi" : "Mulai Tes (~40 MB)"}
-          </button>
-        ) : null}
-        {status === "running" || status === "paused" ? (
-          <>
-            <button type="button" className="button button--ghost" onClick={handlePause}>{status === "paused" ? "Lanjutkan" : "Jeda"}</button>
-            <button type="button" className="button button--ghost" onClick={handleRestart}>Ulangi</button>
-          </>
-        ) : null}
-        {status === "finished" ? <button type="button" className="button button--ghost" onClick={handleRestart}>Tes Ulang</button> : null}
-      </div>
-      <small style={{ color: "var(--text-secondary)" }}>Tes butuh ~25 detik & ~40 MB. Hasil dikirim ke Cloudflare untuk agregasi (sesuai TOS Cloudflare) dan disimpan di BalamWiFi. Batas 3 tes/jam/lokasi. Lokasi & SSID diverifikasi & disimpan untuk audit.</small>
+          <div className="speedtest-actions">
+            {status === "idle" || status === "finished" || status === "error" || status === "checking" ? (
+              <button type="button" className="button button--primary" onClick={startTest} disabled={!canStart || checkingGeo}>
+                {status === "finished" ? "Tes lagi" : status === "error" ? "Coba lagi" : "Mulai tes"}
+              </button>
+            ) : null}
+            {status === "running" || status === "paused" ? (
+              <>
+                <button type="button" className="button" onClick={handlePause}>{status === "paused" ? "Lanjutkan" : "Jeda"}</button>
+                <button type="button" className="button button--ghost" onClick={handleRestart}>Ulangi</button>
+              </>
+            ) : null}
+          </div>
+          {!ssidGateOk ? <p className="form-hint">Pilih SSID dan centang konfirmasi untuk mulai.</p> : null}
+          <small className="speedtest-note">Sekitar 25 detik dan 40 MB kuota, maksimal 3 tes per jam di tiap lokasi. Hasil dikirim ke Cloudflare dan disimpan di BalamWiFi bersama lokasi dan SSID untuk audit.</small>
+        </>
+      )}
 
-      {/* History */}
-      <div style={{ marginTop: 16 }}>
-        <h4 style={{ margin: "0 0 8px", fontSize: 14 }}>Riwayat tes lokasi ini</h4>
+      <div className="speedtest-history">
+        <h3 className="speedtest-history__head">Riwayat tes</h3>
         {history.length ? (
           <>
-            <div style={{ display: "grid", gap: 8 }}>
+            <div className="speedtest-history__list">
               {history.map((t) => (
-                <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", border: "1px solid #e5e7eb", borderRadius: 8, background: "#f9fafb" }}>
-                  <div>
-                    <strong>{formatMbps(t.download_mbps)} ↓</strong> <span style={{ color: "var(--text-secondary)" }}>/ {t.upload_mbps != null ? `${formatMbps(t.upload_mbps)} ↑` : "-"}</span> <StatusPill tone="muted">{t.ping_ms != null ? `${t.ping_ms} ms` : "-"}</StatusPill> {t.jitter_ms != null ? <StatusPill tone="muted">±{Number(t.jitter_ms).toFixed(1)} ms</StatusPill> : null}
-                    {t.claimed_ssid ? <StatusPill tone="info">{t.claimed_ssid}</StatusPill> : null} {t.distance_m != null ? <StatusPill tone="muted">{formatDistance(t.distance_m)}</StatusPill> : null}
-                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      {t.tested_by_name}
+                <div key={t.id} className="speedtest-history__row">
+                  <div className="speedtest-history__values">
+                    <strong>{formatMbps(t.download_mbps)} Mbps unduh</strong>
+                    {t.upload_mbps != null ? <span>{formatMbps(t.upload_mbps)} Mbps unggah</span> : null}
+                    {t.ping_ms != null ? <span>{t.ping_ms} ms ping</span> : null}
+                    {t.claimed_ssid ? <span className="speedtest-history__ssid">{t.claimed_ssid}</span> : null}
+                    <div className="speedtest-history__meta">
+                      {t.tested_by_name}{" "}
                       <UserBadge role={t.tested_by_role} isTrusted={t.tested_by_is_trusted} />
-                      {" • "}{formatDate(t.created_at)} {t.duration_ms ? `• ${Math.round(t.duration_ms / 1000)}s` : ""}
+                      {" "}{formatDate(t.created_at)}
                     </div>
                   </div>
-                  <small style={{ color: "var(--text-muted)" }}>#{t.id}</small>
                 </div>
               ))}
             </div>
             {stats && stats.total > 5 ? (
-              <button type="button" className="button button--ghost button--small" style={{ marginTop: 8 }} onClick={() => setShowAll((v) => !v)}>
+              <button type="button" className="button button--small speedtest-history__toggle" onClick={() => setShowAll((v) => !v)}>
                 {showAll ? "Tampilkan 5 saja" : `Lihat semua (${stats.total})`}
               </button>
             ) : null}
           </>
         ) : (
-          <p style={{ color: "var(--text-secondary)", fontSize: 13 }}>Belum ada tes. Jadilah yang pertama!</p>
+          <p className="speedtest-empty">Belum ada tes di tempat ini.</p>
         )}
       </div>
     </article>

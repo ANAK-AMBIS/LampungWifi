@@ -1,5 +1,6 @@
 import "../src/index.css";
 import "../src/globals.css";
+import "../src/theme.css";
 import { AppShell } from "../src/components/AppShell.jsx";
 import { ErrorBoundary } from "../src/components/ErrorBoundary.jsx";
 import { ToastProvider } from "../src/components/Toast.jsx";
@@ -54,7 +55,7 @@ export const metadata = {
 };
 
 export const viewport = {
-  themeColor: "#863bff",
+  themeColor: "#f8f6f0",
   colorScheme: "light",
 };
 
@@ -62,6 +63,8 @@ export default function RootLayout({ children }) {
   return (
     <html lang="id">
       <head>
+        <link rel="preconnect" href="https://cdn.fontshare.com" crossOrigin="anonymous" />
+        <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap" />
         <link rel="preconnect" href="https://cdn.hugeicons.com" crossOrigin="anonymous" />
         <link rel="stylesheet" href="https://cdn.hugeicons.com/font/hgi-stroke-rounded.css" crossOrigin="anonymous" />
         <JsonLd data={websiteJsonLd(siteUrl)} />

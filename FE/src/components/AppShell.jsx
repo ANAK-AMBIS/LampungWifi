@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import {
+  MainNav,
+  MobileTabbar,
   ScrollOnRouteChange,
   TopbarLogin,
   TopbarSearch,
@@ -20,7 +22,7 @@ const footerSections = [
   {
     title: "Lainnya",
     links: [
-      { href: "/whats-new", label: "What's New" },
+      { href: "/whats-new", label: "Yang baru" },
       { href: "/about", label: "Tentang" },
       { href: "/contact", label: "Kontak" },
     ],
@@ -30,19 +32,22 @@ const footerSections = [
 export function AppShell({ children }) {
   return (
     <>
+      <a href="#konten" className="skip-link">Langsung ke konten</a>
       <div className="app-shell">
         <ScrollOnRouteChange />
         <header className="topbar">
-          <Link href="/" className="brand">
+          <Link href="/" className="brand" aria-label="BalamWiFi, beranda">
+            <i className="hgi-stroke hgi-wifi-01 brand__mark" aria-hidden="true" />
             <span className="brand__wordmark">BalamWiFi</span>
           </Link>
+          <MainNav />
           <Suspense fallback={null}>
             <TopbarSearch />
           </Suspense>
           <TopbarLogin />
         </header>
 
-        {children}
+        <div id="konten" tabIndex={-1}>{children}</div>
       </div>
 
       <footer className="footer">
@@ -53,8 +58,8 @@ export function AppShell({ children }) {
               <p>Temukan tempat untuk bekerja, nongkrong, dan terhubung dengan WiFi terpercaya.</p>
             </div>
             <p className="footer__tagline">
-              <span>Find your place to connect.</span>
-              <span>Bandar Lampung, connected.</span>
+              <span>Temukan tempatmu terhubung.</span>
+              <span>Bandar Lampung, selalu online.</span>
             </p>
             {footerSections.map((section) => (
               <nav key={section.title} className="footer__nav" aria-label={section.title}>
@@ -69,11 +74,12 @@ export function AppShell({ children }) {
           </div>
           <div className="footer__bottom">
             <span>&copy; 2026 BalamWiFi</span>
-            <span>All rights reserved.</span>
+            <span>Dibuat untuk warga Bandar Lampung.</span>
           </div>
         </div>
       </footer>
 
+      <MobileTabbar />
       <WhatsNewModal version={appVersion} />
     </>
   );

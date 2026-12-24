@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getPlaces } from "../api";
-import { categoryOptions, categoryLabels } from "../lib/constants";
+import { categoryOptions, categoryLabels, quickFilters } from "../lib/constants";
 import {
+  CategoryIcon,
   InfoBanner,
   LoadingGrid,
   PlaceCard,
@@ -36,17 +37,28 @@ export function HomePage({ initialFeatured }) {
     <main>
       {/* 1. HERO */}
       <section className="hero-panel">
-        <div className="hero-panel__backdrop" />
+        <div className="hero-panel__backdrop" aria-hidden="true" />
         <div className="hero-panel__content">
           <h1>
-            <span className="hero-title__line">Internet Cepat</span>
-            <span className="hero-title__line">Dimana Saja.</span>
+            Internet cepat, di mana saja.
           </h1>
           <p>
             Cari kafe, coworking, perpustakaan, dan area kampus dengan WiFi
             publik di Bandar Lampung, lengkap dengan laporan kecepatan dan
             ulasan komunitas.
           </p>
+          <form action="/places" role="search" className="hero-search">
+            <i className="hgi-stroke hgi-search-01" aria-hidden="true" />
+            <input type="search" name="q" aria-label="Cari tempat WiFi" placeholder="Nama atau kecamatan" />
+            <button type="submit" className="button button--primary">Cari</button>
+          </form>
+          <nav className="hero-chips" aria-label="Pencarian cepat">
+            {quickFilters.map((filter) => (
+              <Link key={filter.label} href={`/places?${new URLSearchParams(filter.query)}`} title={filter.description}>
+                {filter.label}
+              </Link>
+            ))}
+          </nav>
         </div>
       </section>
 
@@ -64,7 +76,7 @@ export function HomePage({ initialFeatured }) {
               className="category-card"
             >
               <span className="category-card__icon">
-                {categoryIcon(category)}
+                <CategoryIcon category={category} />
               </span>
               <span className="category-card__label">
                 {categoryLabels[category] || category}
@@ -77,8 +89,8 @@ export function HomePage({ initialFeatured }) {
       {/* 3. REKOMENDASI */}
       <section className="section">
         <SectionHeader
-          title="Rekomendasi minggu ini"
-          description="Dipilih dari rating, kecepatan, dan jumlah ulasan supaya kunjungan pertama tidak terasa acak."
+          title="Rekomendasi tempat"
+          description="Kecepatan, rating, dan fasilitas terlihat langsung sebelum kamu berangkat."
           action={
             <Link href="/places" className="button button--ghost button--small">
               Lihat semua
@@ -93,7 +105,7 @@ export function HomePage({ initialFeatured }) {
         ) : featured?.items?.length ? (
           <div className="place-grid">
             {featured?.items?.map((place) => (
-              <PlaceCard key={place.id} place={place} showBadge={false} />
+              <PlaceCard key={place.id} place={place} />
             ))}
           </div>
         ) : (
@@ -121,17 +133,4 @@ export function HomePage({ initialFeatured }) {
       </section>
     </main>
   );
-}
-
-function categoryIcon(category) {
-  const size = 28;
-  const icons = {
-    "Cafe / Coffee Shop": <i className="hgi-stroke hgi-coffee-02" style={{ fontSize: size }} aria-hidden="true"></i>,
-    "Coworking Space": <i className="hgi-stroke hgi-computer" style={{ fontSize: size }} aria-hidden="true"></i>,
-    Library: <i className="hgi-stroke hgi-book-open-02" style={{ fontSize: size }} aria-hidden="true"></i>,
-    "Campus Lounge": <i className="hgi-stroke hgi-mortarboard-02" style={{ fontSize: size }} aria-hidden="true"></i>,
-    Restaurant: <i className="hgi-stroke hgi-restaurant-01" style={{ fontSize: size }} aria-hidden="true"></i>,
-    "Rest Area": <i className="hgi-stroke hgi-sofa-01" style={{ fontSize: size }} aria-hidden="true"></i>,
-  };
-  return icons[category] || <i className="hgi-stroke hgi-computer" style={{ fontSize: size }} aria-hidden="true"></i>;
 }

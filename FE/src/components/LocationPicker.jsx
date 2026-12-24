@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-// import "leaflet/dist/leaflet.css"; // handled globally
+import "leaflet/dist/leaflet.css";
 
 const NOMINATIM = "https://nominatim.openstreetmap.org";
 
@@ -273,6 +273,7 @@ export function LocationPicker({ onPick }) {
           value={search}
           onChange={handleSearchChange}
           placeholder="Cari tempat di Bandar Lampung…"
+          aria-label="Cari lokasi di peta"
         />
         <button
           type="button"
@@ -344,14 +345,14 @@ export function LocationPicker({ onPick }) {
         ) : null}
       </div>
 
-      {picked ? (
-        <div className="location-picker__coords">
-          <strong>
-            {picked.latitude.toFixed(6)}, {picked.longitude.toFixed(6)}
-          </strong>
-          <span>Koordinat terisi otomatis dari peta.</span>
-        </div>
-      ) : null}
+      <p className="location-picker__status" role="status">
+        {picked ? (
+          <>
+            <i className="hgi-stroke hgi-checkmark-circle-02" aria-hidden="true" />
+            Titik lokasi tersimpan. Klik peta untuk menggesernya.
+          </>
+        ) : "Belum ada titik lokasi. Klik peta, cari nama tempat, atau pakai lokasimu."}
+      </p>
     </div>
   );
 }

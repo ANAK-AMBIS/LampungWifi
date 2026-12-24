@@ -12,6 +12,7 @@ import {
 import { localizeLabel } from "../lib/constants";
 import { formatDate, formatMbps } from "../lib/format";
 import {
+  EmptyState,
   InfoBanner,
   LoadingGrid,
   MetricTile,
@@ -36,6 +37,7 @@ export function AdminPage() {
   const [busyWifiId, setBusyWifiId] = useState(null);
   const [users, setUsers] = useState(null);
   const [busyUserId, setBusyUserId] = useState(null);
+  const [tab, setTab] = useState("places");
 
   useEffect(() => {
     let active = true;
@@ -164,8 +166,8 @@ export function AdminPage() {
     <main className="page">
       <section className="section">
         <SectionHeader
-          title="Menunggu persetujuan"
-          description="Antrean admin menjaga aturan password legal dan memblokir data WiFi pribadi yang belum terverifikasi."
+          title="Moderasi"
+          description="Periksa kiriman warga sebelum tampil di direktori."
           action={
             <StatusPill tone="muted">
               Sumber: {state.source || "memuat"}
@@ -179,22 +181,23 @@ export function AdminPage() {
         {loginError ? (
           <InfoBanner tone="danger">{loginError}</InfoBanner>
         ) : null}
-        <form className="admin-token-form" onSubmit={handleLogin}>
+        {!state.loading && !state.stats ? <form className="admin-token-form" onSubmit={handleLogin}>
           <label className="field">
             <span>Token admin</span>
             <input
               name="adminToken"
               type="password"
-              placeholder="Tempel ADMIN_TOKEN untuk moderasi terlindungi"
+              placeholder="Tempel ADMIN_TOKEN"
+              autoComplete="off"
             />
           </label>
           <button type="submit" className="button button--primary">
-            Login admin
+            Masuk
           </button>
-        </form>
+        </form> : null}
         {state.loading ? (
           <LoadingGrid />
-        ) : (
+        ) : !state.stats ? null : (
           <>
             <div className="admin-metrics">
               <MetricTile
@@ -215,12 +218,24 @@ export function AdminPage() {
               />
             </div>
 
-            <div className="admin-queue" style={{ marginBottom: 24 }}>
-              <SectionHeader title="Antrean WiFi (SSID/Password)" description="Setiap SSID baru butuh approve. Tampil 2 default di halaman detail." />
+            <div className="segmented" role="group" aria-label="Bagian moderasi">
+              {[
+                ["places", "Tempat", state.submissions.length],
+                ["wifi", "WiFi", wifiQueue.length],
+                ["users", "Pengguna"],
+              ].map(([key, label, count]) => (
+                <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
+                  {label}{count ? <span className="segmented__count">{count}</span> : null}
+                </button>
+              ))}
+            </div>
+
+            {tab === "wifi" ? <div className="admin-queue">
+              <SectionHeader title="WiFi baru" description="SSID dan password dari pengguna untuk tempat yang sudah terdaftar." />
               {wifiQueue.length ? wifiQueue.map((c) => (
                 <article key={c.id} className="submission-card">
                   <div className="submission-card__copy">
-                    <div className="submission-card__head"><div><h3>{c.ssid} <StatusPill tone="info">{c.band}</StatusPill></h3><p>Place #{c.place_id}, password: {c.password || "Open"}</p></div><StatusPill tone="warning">{localizeStatus(c.status)}</StatusPill></div>
+                    <div className="submission-card__head"><div><h3>{c.ssid} <StatusPill tone="info">{c.band}</StatusPill></h3><p>Tempat #{c.place_id}, password: {c.password || "tanpa password"}</p></div><StatusPill tone="warning">{localizeStatus(c.status)}</StatusPill></div>
                     <div className="submission-card__meta">
                       <StatusPill tone="muted">
                         {c.submitted_by_name}
@@ -236,10 +251,14 @@ export function AdminPage() {
                     <button type="button" className="button button--ghost" disabled={busyWifiId === c.id} onClick={() => moderateWifi(c.id, "rejected")}>Tolak</button>
                   </div>
                 </article>
-              )) : <p style={{ color: "var(--text-secondary)" }}>Tidak ada pengajuan WiFi pending.</p>}
-            </div>
+              )) : <EmptyState title="Antrean kosong" description="Tidak ada WiFi yang menunggu persetujuan." />}
+            </div> : null}
 
-            <div className="admin-queue">
+            {tab === "places" ? <div className="admin-queue">
+              <SectionHeader title="Tempat baru" description="Pastikan alamat, cara akses, dan sumber password jelas." />
+              {state.submissions.length ? null : (
+                <EmptyState title="Antrean kosong" description="Tidak ada tempat yang menunggu persetujuan." />
+              )}
               {state.submissions.map((submission) => (
                 <article key={submission.id} className="submission-card">
                   <div className="submission-card__copy">
@@ -303,15 +322,15 @@ export function AdminPage() {
                   </div>
                 </article>
               ))}
-            </div>
+            </div> : null}
           </>
         )}
       </section>
 
-      <section className="admin-queue" style={{ marginTop: 24 }}>
+      {state.stats && tab === "users" ? <section className="admin-queue">
         <SectionHeader
           title="Pengguna"
-          description="Kelola role & status terpercaya member. Admin tidak memerlukan flag trusted."
+          description="Atur peran dan tanda akun terpercaya."
         />
         {users === null ? (
           <LoadingGrid />
@@ -324,9 +343,8 @@ export function AdminPage() {
                 <tr>
                   <th>Nama</th>
                   <th>Email</th>
-                  <th>Role</th>
-                  <th>Trusted</th>
-                  <th>Aksi</th>
+                  <th>Peran</th>
+                  <th>Terpercaya</th>
                 </tr>
               </thead>
               <tbody>
@@ -341,6 +359,7 @@ export function AdminPage() {
                       <td>{u.email}</td>
                       <td>
                         <select
+                          aria-label={`Peran ${u.name}`}
                           value={u.role}
                           disabled={busyUserId === u.id}
                           onChange={(e) =>
@@ -351,8 +370,8 @@ export function AdminPage() {
                             })
                           }
                         >
-                          <option value="member">member</option>
-                          <option value="admin">admin</option>
+                          <option value="member">Anggota</option>
+                          <option value="admin">Admin</option>
                         </select>
                       </td>
                       <td>
@@ -367,25 +386,10 @@ export function AdminPage() {
                           />
                           <span>
                             {isAdmin
-                              ? "Admin tidak perlu trusted"
-                              : "Centang biru ditampilkan"}
+                              ? "Tidak perlu untuk admin"
+                              : "Centang biru"}
                           </span>
                         </label>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="button button--small"
-                          disabled={busyUserId === u.id}
-                          onClick={() =>
-                            saveUserRole(u.id, {
-                              role: isAdmin ? "member" : "admin",
-                              isTrusted: false,
-                            })
-                          }
-                        >
-                          Jadikan {isAdmin ? "member" : "admin"}
-                        </button>
                       </td>
                     </tr>
                   );
@@ -394,7 +398,7 @@ export function AdminPage() {
             </table>
           </div>
         )}
-      </section>
+      </section> : null}
     </main>
   );
 }
