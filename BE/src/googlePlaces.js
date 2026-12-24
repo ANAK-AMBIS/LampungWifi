@@ -2,6 +2,8 @@
 // Aturan Google: hanya Place ID yang boleh disimpan. Nama foto, URL foto, dan
 // atribusinya harus diminta ulang setiap kali foto ditampilkan.
 
+import { isSameName } from "./googleMatch.js";
+
 const API_BASE = "https://places.googleapis.com/v1";
 const PLACE_ID_PATTERN = /^[A-Za-z0-9_-]{10,300}$/;
 const TIMEOUT_MS = 8000;
@@ -19,6 +21,21 @@ function safeHttpsUrl(value) {
   } catch {
     return null;
   }
+}
+
+/** Cukup tajam dan mendatar untuk kotak foto yang lebar. */
+function fitsBanner({ widthPx, heightPx }) {
+  if (!widthPx || !heightPx) return true;
+  return widthPx >= 1200 && widthPx >= heightPx * 1.2;
+}
+
+/** Foto dari akun kafenya sendiri didahulukan, lalu urutan dari Google. */
+export function pickPhoto(photos, placeName) {
+  const usable = (photos ?? []).filter((photo) => photo.name && fitsBanner(photo));
+  const byOwner = usable.find((photo) =>
+    photo.authorAttributions?.some((author) => isSameName(placeName, author.displayName)),
+  );
+  return byOwner ?? usable[0] ?? null;
 }
 
 export function createGooglePlaces({
@@ -84,23 +101,27 @@ export function createGooglePlaces({
       const result = await call("places:searchText", {
         method: "POST",
         body: JSON.stringify(body),
-        fieldMask: "places.id,places.displayName,places.formattedAddress",
+        fieldMask:
+          "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.businessStatus",
       });
       return (result.places ?? []).map((item) => ({
         id: item.id,
         name: item.displayName?.text ?? "",
         address: item.formattedAddress ?? "",
+        location: item.location,
+        types: item.types,
+        businessStatus: item.businessStatus,
       }));
     },
 
-    /** Foto pertama sebuah tempat, atau null kalau tidak ada atau kuota habis. */
-    async getPhoto(googlePlaceId) {
+    /** Foto terbaik sebuah tempat, atau null kalau tidak ada yang layak atau kuota habis. */
+    async getPhoto(googlePlaceId, placeName) {
       if (!key || !isGooglePlaceId(googlePlaceId)) return null;
       if (!takePhotoQuota()) return null;
 
       const details = await call(`places/${googlePlaceId}`, { fieldMask: "photos" });
-      const photo = details.photos?.[0];
-      if (!photo?.name) return null;
+      const photo = pickPhoto(details.photos, placeName);
+      if (!photo) return null;
 
       const media = await call(
         `${photo.name}/media?maxWidthPx=1200&skipHttpRedirect=true`,

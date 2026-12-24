@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:seed": "node scripts/seed.js",
+    "google:match": "node scripts/match-google-places.js",
     "dev:worker": "wrangler dev",
     "cf:types": "wrangler types",
     "d1:schema:local": "wrangler d1 execute balamwifi-prod --local --file=./db/schema.d1.sql",

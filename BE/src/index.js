@@ -745,7 +745,7 @@ app.get("/api/places/:id/google-photo", async (request, response, next) => {
     let photo = null;
     if (place.google_place_id && !place.image_url) {
       try {
-        photo = await googlePlaces.getPhoto(place.google_place_id);
+        photo = await googlePlaces.getPhoto(place.google_place_id, place.name);
       } catch (error) {
         console.error("[google-places] foto gagal:", error.message);
       }
