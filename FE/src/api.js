@@ -95,6 +95,25 @@ export function updateWifiStatus(credentialId, status, token = "") {
   });
 }
 
+export function getGooglePhoto(placeId) {
+  return request(`/places/${placeId}/google-photo`);
+}
+
+export function getGooglePlaceLinks() {
+  return request("/admin/google-places");
+}
+
+export function getGooglePlaceCandidates(placeId) {
+  return request(`/admin/google-places/${placeId}/candidates`);
+}
+
+export function setGooglePlaceLink(placeId, googlePlaceId) {
+  return request(`/admin/google-places/${placeId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ googlePlaceId }),
+  });
+}
+
 export function getAdminUsers() {
   return request("/admin/users");
 }

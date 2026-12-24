@@ -581,6 +581,24 @@ function createMemoryStore() {
 
       return withSubmitterBadge(withMetricsMap(place, buildMetricsMap(reviews)), usersByEmail);
     },
+    async listGooglePlaceLinks() {
+      return places
+        .filter((p) => p.status === "approved")
+        .map(({ id, name, address, image_url, google_place_id }) => ({
+          id,
+          name,
+          address,
+          has_photo: Boolean(image_url),
+          google_place_id: google_place_id ?? null,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+    async setGooglePlaceId(placeId, googlePlaceId) {
+      const place = places.find((item) => Number(item.id) === Number(placeId));
+      if (!place) return null;
+      place.google_place_id = googlePlaceId;
+      return { id: place.id, google_place_id: googlePlaceId };
+    },
     async listUserSubmissions(email) {
       return places
         .filter((p) => p.submitter_email === email)
@@ -1335,6 +1353,21 @@ async function createPostgresStore() {
         avg_comfort_rating: 0,
         review_count: 0,
       });
+    },
+    async listGooglePlaceLinks() {
+      const result = await pool.query(
+        `SELECT id, name, address, google_place_id,
+                COALESCE(image_url, '') <> '' AS has_photo
+         FROM places WHERE status = 'approved' ORDER BY name`,
+      );
+      return result.rows;
+    },
+    async setGooglePlaceId(placeId, googlePlaceId) {
+      const result = await pool.query(
+        `UPDATE places SET google_place_id = $2 WHERE id = $1 RETURNING id, google_place_id`,
+        [placeId, googlePlaceId],
+      );
+      return result.rows[0] ?? null;
     },
     async listUserSubmissions(email) {
       const result = await pool.query(

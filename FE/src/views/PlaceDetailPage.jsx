@@ -19,6 +19,7 @@ import {
   StarMeter,
   StatusPill,
 } from "../components/ui";
+import { GooglePhotoCredit, useGooglePhoto } from "../components/GooglePhoto";
 import { LoginGate } from "../components/LoginGate";
 import { StarInput } from "../components/FormControls";
 import { useToast } from "../components/Toast";
@@ -48,6 +49,8 @@ function BandBadge({ band }) {
 export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
   const auth = useAuth();
   const [state, setState] = useState(initialState);
+  const googlePhoto = useGooglePhoto(state.place);
+  const [googlePhotoFailed, setGooglePhotoFailed] = useState(false);
   const [reviewForm, setReviewForm] = useState({
     authorName: "",
     reviewTitle: "",
@@ -208,6 +211,7 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
   const wifiCreds = place.wifi_credentials || [];
   const visibleWifi = showAllWifi ? wifiCreds : wifiCreds.slice(0, 2);
   const needsLoginForPw = maskedForGuest;
+  const showGooglePhoto = Boolean(googlePhoto) && !googlePhotoFailed;
 
   return (
     <main className="page">
@@ -217,13 +221,17 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
       </Link>
 
       <article className={`detail-hero tone--${place.image_tone || "lagoon"}`}>
-        <div className={`detail-hero__media tone-media${place.image_url ? " detail-hero__media--photo" : ""}`}>
+        <div className={`detail-hero__media tone-media${place.image_url || showGooglePhoto ? " detail-hero__media--photo" : ""}`}>
           {place.image_url ? (
             <Image src={place.image_url} alt={`Foto ${place.name}`} width={1180} height={480} sizes="(max-width: 1200px) 100vw, 1180px" priority />
+          ) : showGooglePhoto ? (
+            // Sengaja bukan next/image: pengoptimalnya menyimpan salinan, dan itu dilarang Google.
+            <img src={googlePhoto.url} alt={`Foto ${place.name}`} referrerPolicy="no-referrer" onError={() => setGooglePhotoFailed(true)} />
           ) : (
             <CategoryIcon category={place.category} size={52} />
           )}
         </div>
+        {showGooglePhoto ? <GooglePhotoCredit photo={googlePhoto} place={place} /> : null}
         <div className="detail-hero__content">
           <p>{localizeLabel(place.category)}, {place.district}</p>
           <h1>{place.name}</h1>

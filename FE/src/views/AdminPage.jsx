@@ -19,6 +19,7 @@ import {
   SectionHeader,
   StatusPill,
 } from "../components/ui";
+import { GooglePlacesPanel } from "../components/GooglePlacesPanel";
 import { UserBadge } from "../components/UserBadge";
 import { localizeStatus } from "../lib/pageLabels";
 
@@ -222,6 +223,7 @@ export function AdminPage() {
               {[
                 ["places", "Tempat", state.submissions.length],
                 ["wifi", "WiFi", wifiQueue.length],
+                ["photos", "Foto Google"],
                 ["users", "Pengguna"],
               ].map(([key, label, count]) => (
                 <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
@@ -253,6 +255,8 @@ export function AdminPage() {
                 </article>
               )) : <EmptyState title="Antrean kosong" description="Tidak ada WiFi yang menunggu persetujuan." />}
             </div> : null}
+
+            {tab === "photos" ? <GooglePlacesPanel /> : null}
 
             {tab === "places" ? <div className="admin-queue">
               <SectionHeader title="Tempat baru" description="Pastikan alamat, cara akses, dan sumber password jelas." />

@@ -60,6 +60,7 @@ function revalidateApiTags(path, body) {
   if (resource === "places" && scope && id === "speedtest") { tags.add("places"); const pid = Number(scope); if (Number.isFinite(pid)) tags.add(`place:${pid}`); const bodyPlace = readJsonNumber(body, "placeId"); if (bodyPlace) tags.add(`place:${bodyPlace}`); }
   if (resource === "admin" && scope === "submissions") { tags.add("places"); if (id) tags.add(`place:${id}`); }
   if (resource === "admin" && scope === "wifi") { tags.add("places"); if (id) tags.add(`place:${id}`); }
+  if (resource === "admin" && scope === "google-places") { tags.add("places"); if (id) tags.add(`place:${id}`); }
   if (resource === "admin" && scope === "users") tags.add("places");
   for (const tag of tags) revalidateTag(tag, "max");
 }

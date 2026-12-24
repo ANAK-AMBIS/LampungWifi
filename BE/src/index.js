@@ -8,6 +8,7 @@ import helmet from "helmet";
 import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import { createStore } from "./db.js";
+import { createGooglePlaces, isGooglePlaceId } from "./googlePlaces.js";
 import {
   publicPlaceDetail,
   publicPlaceSummary,
@@ -87,6 +88,10 @@ const app = express();
 app.set("trust proxy", 1);
 const store = await createStore();
 const port = Number(process.env.PORT ?? 8787);
+const googlePlaces = createGooglePlaces({
+  apiKey: process.env.GOOGLE_PLACES_API_KEY,
+  dailyPhotoLimit: Number(process.env.GOOGLE_PHOTOS_DAILY_LIMIT || 30),
+});
 const adminToken = process.env.ADMIN_TOKEN?.trim();
 const googleClientId =
   process.env.GOOGLE_CLIENT_ID?.trim() ||
@@ -121,6 +126,11 @@ const categoryOptions = [
   "Restaurant",
   "Rest Area",
 ];
+
+// null = lepas tautan ke Google Maps.
+const googlePlaceSchema = z.object({
+  googlePlaceId: z.string().refine(isGooglePlaceId, "Place ID tidak valid").nullable(),
+});
 
 const bandOptions = ["2.4GHz", "5GHz", "6GHz", "auto"] ;
 
@@ -723,6 +733,29 @@ app.get("/api/places/:id", async (request, response, next) => {
   }
 });
 
+// Foto Google Maps, hanya untuk tempat yang belum punya foto sendiri.
+// Gagal atau kuota habis = data null, supaya halaman tetap memakai ikon kategori.
+app.get("/api/places/:id/google-photo", async (request, response, next) => {
+  try {
+    const place = await findVisiblePlace(request);
+    if (!place) {
+      response.status(404).json({ error: "Place not found" });
+      return;
+    }
+    let photo = null;
+    if (place.google_place_id && !place.image_url) {
+      try {
+        photo = await googlePlaces.getPhoto(place.google_place_id);
+      } catch (error) {
+        console.error("[google-places] foto gagal:", error.message);
+      }
+    }
+    response.json({ data: photo });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // ── Wifi credentials per place ─────────────────────
 app.get("/api/places/:id/wifi", async (request, response, next) => {
   try {
@@ -1030,6 +1063,53 @@ app.patch(
     }
   },
   );
+
+app.get("/api/admin/google-places", requireAdmin, async (_request, response, next) => {
+  try {
+    response.json({
+      data: await store.listGooglePlaceLinks(),
+      meta: { configured: googlePlaces.configured },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/admin/google-places/:id/candidates", requireAdmin, async (request, response, next) => {
+  try {
+    if (!googlePlaces.configured) {
+      response.status(503).json({ error: "GOOGLE_PLACES_API_KEY belum diisi" });
+      return;
+    }
+    const place = await store.getPlaceById(Number(request.params.id), { isAuthenticated: true });
+    if (!place) {
+      response.status(404).json({ error: "Place not found" });
+      return;
+    }
+    try {
+      response.json({ data: await googlePlaces.searchCandidates(place) });
+    } catch (error) {
+      console.error("[google-places] pencarian gagal:", error.message);
+      response.status(502).json({ error: "Google Maps tidak bisa dihubungi. Cek API key dan kuotanya." });
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/admin/google-places/:id", csrfCheck, requireAdmin, async (request, response, next) => {
+  try {
+    const { googlePlaceId } = googlePlaceSchema.parse(request.body);
+    const updated = await store.setGooglePlaceId(Number(request.params.id), googlePlaceId);
+    if (!updated) {
+      response.status(404).json({ error: "Place not found" });
+      return;
+    }
+    response.json({ data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.get(
   "/api/admin/users",
