@@ -34,7 +34,7 @@ const defaultFilters = {
   speed: "all",
   outlets: false,
   open24: false,
-  wifi: true,
+  wifi: false,
   offset: 0,
 };
 
@@ -46,7 +46,7 @@ function buildQueryString(filters) {
   if (filters.speed !== "all") next.set("speed", filters.speed);
   if (filters.outlets) next.set("outlets", "true");
   if (filters.open24) next.set("open24", "true");
-  if (!filters.wifi) next.set("wifi", "false");
+  if (filters.wifi) next.set("wifi", "true");
   if (filters.offset > 0) next.set("offset", String(filters.offset));
   return next.toString();
 }
@@ -78,7 +78,7 @@ export function PlacesPage({
     filters.speed !== "all" && { key: "speed", label: localizeSpeed(filters.speed) },
     filters.outlets && { key: "outlets", label: "Colokan" },
     filters.open24 && { key: "open24", label: "24 jam" },
-    !filters.wifi && { key: "wifi", label: "Termasuk tanpa WiFi" },
+    filters.wifi && { key: "wifi", label: "WiFi aktif" },
   ].filter(Boolean);
 
   const offset = filters.offset ?? 0;
@@ -180,7 +180,7 @@ export function PlacesPage({
     const nextOffset =
       direction === "next" ? offset + pageSize : Math.max(0, offset - pageSize);
     const nextFilters = { ...filters, offset: nextOffset };
-    router.replace(placesUrl(nextFilters, view), { scroll: true });
+    router.replace(placesUrl(nextFilters, view), { scroll: false });
     setFilters(nextFilters);
     setFetchId((id) => id + 1);
   }
@@ -195,49 +195,24 @@ export function PlacesPage({
           </div>
         </div>
 
-        <div className="places-header">
-          <p className="results-count" role="status">
-            {state.loading ? "Memuat..." : `${state.total} tempat ditemukan`}
-          </p>
-          <div className="places-header__actions">
-            <div className="segmented" role="group" aria-label="Tampilan hasil">
-              <button type="button" aria-pressed={view === "daftar"} onClick={() => changeView("daftar")}>Daftar</button>
-              <button type="button" aria-pressed={view === "peta"} onClick={() => changeView("peta")}>Peta</button>
-            </div>
-            <button
-              type="button"
-              className="button button--small places-filter-toggle"
-              aria-expanded={showFilters}
-              aria-controls="filter-tempat"
-              onClick={() => setShowFilters((c) => !c)}
-            >
-              <i className="hgi-stroke hgi-filter-horizontal" aria-hidden="true" />
-              {showFilters ? "Tutup filter" : activeFilters.length ? `Filter (${activeFilters.length})` : "Filter"}
-            </button>
-          </div>
-        </div>
-
-        {activeFilters.length ? (
-          <div className="active-filters">
-            {activeFilters.map(({ key, label }) => (
-              <button key={key} type="button" className="filter-tag" aria-label={`Hapus filter ${label}`} onClick={() => removeFilter(key)}>
-                {label}
-                <i className="hgi-stroke hgi-cancel-01" aria-hidden="true" />
-              </button>
-            ))}
-            <button type="button" className="filter-tag filter-tag--clear" onClick={resetFilters}>
-              Hapus semua
-            </button>
-          </div>
-        ) : null}
-
         <div className="places-layout">
+          <button
+            type="button"
+            className="button button--small places-filter-toggle"
+            aria-expanded={showFilters}
+            aria-controls="filter-tempat"
+            onClick={() => setShowFilters((c) => !c)}
+          >
+            <i className="hgi-stroke hgi-filter-horizontal" aria-hidden="true" />
+            {showFilters ? "Tutup filter" : activeFilters.length ? `Filter (${activeFilters.length})` : "Filter"}
+          </button>
+
           <aside
             id="filter-tempat"
             className={`places-filters${showFilters ? " places-filters--open" : ""}`}
           >
             <div className="filter-panel">
-              <h2>Filter</h2>
+              <h2 className="sr-only">Filter</h2>
               {/* key: isi formulir ikut kembali saat filter dihapus dari luar. */}
               <form key={buildQueryString({ ...filters, offset: 0 })} className="filter-form" onSubmit={applyFilters}>
                 <FilterSelect
@@ -271,7 +246,7 @@ export function PlacesPage({
                 />
                 <label className="checkbox-field">
                   <input type="checkbox" name="outlets" defaultChecked={filters.outlets} />
-                  <span>Ada colokan listrik</span>
+                  <span>Ada colokan</span>
                 </label>
                 <label className="checkbox-field">
                   <input type="checkbox" name="open24" defaultChecked={filters.open24} />
@@ -279,7 +254,7 @@ export function PlacesPage({
                 </label>
                 <label className="checkbox-field">
                   <input type="checkbox" name="wifi" defaultChecked={filters.wifi} />
-                  <span>Hanya yang WiFi-nya aktif</span>
+                  <span>WiFi aktif</span>
                 </label>
                 <div className="filter-form__actions">
                   <button type="submit" className="button button--primary">
@@ -290,6 +265,34 @@ export function PlacesPage({
             </div>
           </aside>
 
+          <div className="places-toolbar">
+            <div className="places-header">
+              <p className="results-count" role="status">
+                {state.loading ? "Memuat..." : `${state.total} tempat ditemukan`}
+              </p>
+              <div className="places-header__actions">
+                <div className="segmented" role="group" aria-label="Tampilan hasil">
+                  <button type="button" aria-pressed={view === "daftar"} onClick={() => changeView("daftar")}>Daftar</button>
+                  <button type="button" aria-pressed={view === "peta"} onClick={() => changeView("peta")}>Peta</button>
+                </div>
+              </div>
+            </div>
+
+            {activeFilters.length ? (
+              <div className="active-filters">
+                {activeFilters.map(({ key, label }) => (
+                  <button key={key} type="button" className="filter-tag" aria-label={`Hapus filter ${label}`} onClick={() => removeFilter(key)}>
+                    {label}
+                    <i className="hgi-stroke hgi-cancel-01" aria-hidden="true" />
+                  </button>
+                ))}
+                <button type="button" className="filter-tag filter-tag--clear" onClick={resetFilters}>
+                  Hapus semua
+                </button>
+              </div>
+            ) : null}
+          </div>
+
           {/* Results */}
           {view === "peta" ? (
             <PlacesMap filters={filters} />
@@ -298,10 +301,11 @@ export function PlacesPage({
               {state.error ? (
                 <InfoBanner tone="danger">{state.error}</InfoBanner>
               ) : null}
-              {state.loading ? (
+              {/* Kartu lama tetap ada selama memuat, supaya tinggi halaman dan posisi layar tidak berubah. */}
+              {state.loading && !state.items.length ? (
                 <LoadingGrid />
               ) : state.error ? null : state.items.length ? (
-                <div className="place-grid">
+                <div className={`place-grid${state.loading ? " place-grid--loading" : ""}`} aria-busy={state.loading}>
                   {state.items.map((place) => (
                     <PlaceCard key={place.id} place={place} />
                   ))}

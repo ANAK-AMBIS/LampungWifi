@@ -10,7 +10,7 @@ describe('readFilters', () => {
     expect(filters.speed).toBe('fast')
     expect(filters.outlets).toBe(true)
     expect(filters.open24).toBe(true)
-    expect(filters.wifi).toBe(true)
+    expect(filters.wifi).toBe(false)
   })
 
   it('returns defaults when params is null', () => {
@@ -20,7 +20,7 @@ describe('readFilters', () => {
     expect(filters.speed).toBe('all')
     expect(filters.outlets).toBe(false)
     expect(filters.open24).toBe(false)
-    expect(filters.wifi).toBe(true)
+    expect(filters.wifi).toBe(false)
   })
 
   it('handles plain object params', () => {
@@ -34,7 +34,7 @@ describe('readFilters', () => {
     expect(filters.q).toBe('test')
   })
 
-  it('sets wifi to false only when explicitly "false"', () => {
+  it('sets wifi to true only when explicitly "true"', () => {
     const filters1 = readFilters(new URLSearchParams('wifi=false'))
     expect(filters1.wifi).toBe(false)
 
@@ -42,7 +42,7 @@ describe('readFilters', () => {
     expect(filters2.wifi).toBe(true)
 
     const filters3 = readFilters(new URLSearchParams(''))
-    expect(filters3.wifi).toBe(true)
+    expect(filters3.wifi).toBe(false)
   })
 })
 
@@ -63,10 +63,10 @@ describe('filtersToQuery', () => {
     expect(result.speed).toBeUndefined()
     expect(result.outlets).toBe(true)
     expect(result.open24).toBeUndefined()
-    expect(result.wifi).toBeUndefined() // true is default
+    expect(result.wifi).toBeUndefined() // the API already defaults to WiFi only
   })
 
-  it('includes wifi=false when explicitly set', () => {
+  it('asks the API for places without WiFi info when wifi is off', () => {
     const result = filtersToQuery({
       q: '',
       category: 'all',
