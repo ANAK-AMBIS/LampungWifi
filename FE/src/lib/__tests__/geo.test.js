@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { haversineMeters, formatDistance } from '../geo.js'
+import { haversineMeters, formatDistance, withCoordinates } from '../geo.js'
 
 describe('haversineMeters', () => {
   it('returns ~0 for same point', () => {
@@ -38,5 +38,22 @@ describe('formatDistance', () => {
   })
   it('handles null', () => {
     expect(formatDistance(null)).toBe('-')
+  })
+})
+
+describe('withCoordinates', () => {
+  it('memakai koordinat angka maupun teks, dan melewati yang kosong', () => {
+    const places = [
+      { id: 1, latitude: -5.4, longitude: 105.2 },
+      { id: 2, latitude: '-5.38', longitude: '105.25' },
+      { id: 3, latitude: null, longitude: null },
+      { id: 4, latitude: '', longitude: '' },
+      { id: 5 },
+      { id: 6, latitude: 'x', longitude: 105 },
+    ]
+    expect(withCoordinates(places).map(({ place, position }) => [place.id, position])).toEqual([
+      [1, [-5.4, 105.2]],
+      [2, [-5.38, 105.25]],
+    ])
   })
 })

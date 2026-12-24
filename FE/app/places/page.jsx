@@ -21,5 +21,7 @@ export default async function Page({ searchParams }) {
   const filters = readFilters(resolvedSearchParams);
   const initialState = await placesState(filtersToQuery(filters));
 
-  return <PlacesPage filters={filters} initialState={initialState} />;
+  const initialView = resolvedSearchParams?.view === "peta" ? "peta" : "daftar";
+
+  return <PlacesPage filters={filters} initialState={initialState} initialView={initialView} />;
 }
