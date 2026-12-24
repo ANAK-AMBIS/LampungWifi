@@ -729,6 +729,81 @@
     margin-top: 4px;
 }
 
+.google-credit,
+.detail-hero .google-credit {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+    max-width: none;
+    padding: 10px clamp(18px, 3vw, 30px);
+    border-bottom: 1px solid var(--border-color);
+    color: #5e5e5e;
+    font-size: 0.8rem;
+}
+
+.google-credit a {
+    color: inherit;
+}
+
+.google-credit__source {
+    font-family: Roboto, var(--font-sans, sans-serif);
+    font-weight: 400;
+    letter-spacing: normal;
+    white-space: nowrap;
+}
+
+.google-places__item {
+    display: grid;
+    gap: 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: var(--bg-secondary);
+}
+
+.google-places__item h3,
+.google-places__item p {
+    margin: 0;
+}
+
+.google-places__item p {
+    color: var(--text-secondary);
+    font-size: 0.88rem;
+}
+
+.google-places__row,
+.google-places__candidates li:not(.google-credit) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.google-places__row > :first-child,
+.google-places__candidates li > div {
+    flex: 1 1 220px;
+}
+
+.google-places__actions {
+    display: flex;
+    gap: 8px;
+}
+
+.google-places__candidates {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 12px 0 0;
+    border-top: 1px solid var(--border-color);
+    list-style: none;
+}
+
+.google-places__candidates .google-credit {
+    padding: 0;
+    border: 0;
+}
+
 .contributor-credit {
     font-size: 0.84rem;
     font-weight: 500;
