@@ -1,19 +1,13 @@
+import { cache } from "react";
+import { headers } from "next/headers";
+import { internalHeaders } from "./clientIp.js";
 import { buildQuery } from "./query";
 
 const API_SERVER_URL = process.env.API_SERVER_URL ?? "http://localhost:8787";
-const publicDataRevalidateSeconds = 60;
 
-async function request(path, params, tags = []) {
+async function request(path, params, init) {
   try {
-    const response = await fetch(
-      new URL(`/api${path}${buildQuery(params)}`, API_SERVER_URL),
-      {
-        next: {
-          revalidate: publicDataRevalidateSeconds,
-          tags,
-        },
-      },
-    );
+    const response = await fetch(new URL(`/api${path}${buildQuery(params)}`, API_SERVER_URL), init);
     const payload = await response.json().catch(() => ({}));
 
     if (!response.ok) {
@@ -23,28 +17,40 @@ async function request(path, params, tags = []) {
 
     return payload;
   } catch (e) {
-    // surface fetch/network errors with URL hint
     if (e.message?.includes("fetch failed") || e.message?.includes("ECONNREFUSED")) {
-      throw new Error(`API tidak terjangkau (${API_SERVER_URL}${path}) - pastikan server BE nyala (npm run dev). Detail: ${e.message}`, { cause: e });
+      console.error(`[ssr] API tidak terjangkau (${API_SERVER_URL}${path}):`, e.cause?.code ?? e.message);
+      throw new Error("Server data sedang tidak bisa dihubungi. Coba lagi sebentar lagi.", { cause: e });
     }
     throw e;
   }
 }
 
-export function getPlacesServer(filters) {
-  return request("/places", filters, ["places"]);
+/** Hasil yang sama untuk semua orang, disimpan sampai ada perubahan data. */
+function requestShared(path, params, revalidate = 60) {
+  return request(path, params, {
+    headers: internalHeaders(),
+    next: { revalidate, tags: ["places"] },
+  });
 }
 
-export function getPlaceServer(placeId) {
-  return request(`/places/${placeId}`, undefined, [
-    "places",
-    `place:${placeId}`,
-  ]);
+/** Tidak disimpan, dan dihitung ke batas permintaan pengunjung yang membuka halaman. */
+async function requestForVisitor(path, params) {
+  return request(path, params, {
+    headers: internalHeaders(await headers()),
+    cache: "no-store",
+  });
+}
+
+/** Hanya daftar tanpa filter yang disimpan. Kata pencarian tidak ada habisnya. */
+export function isSharedList(filters = {}) {
+  return Object.entries(filters).every(
+    ([key, value]) => value === undefined || key === "limit" || (key === "wifi" && value === "false"),
+  );
 }
 
 export async function placesState(filters) {
   try {
-    const response = await getPlacesServer(filters);
+    const response = await (isSharedList(filters) ? requestShared : requestForVisitor)("/places", filters);
     return {
       loading: false,
       error: "",
@@ -63,9 +69,10 @@ export async function placesState(filters) {
   }
 }
 
-export async function placeState(placeId) {
+// cache(): metadata dan isi halaman memakai satu permintaan yang sama.
+export const placeState = cache(async (placeId) => {
   try {
-    const response = await getPlaceServer(placeId);
+    const response = await requestForVisitor(`/places/${placeId}`);
     return {
       loading: false,
       error: "",
@@ -80,4 +87,16 @@ export async function placeState(placeId) {
       place: null,
     };
   }
+});
+
+/** Semua tempat yang tampil, untuk sitemap. */
+export async function allPlaces() {
+  const pageSize = 100;
+  const places = [];
+  for (let offset = 0; offset < 5000; offset += pageSize) {
+    const page = await requestShared("/places", { wifi: "false", limit: pageSize, offset }, 3600);
+    places.push(...page.data);
+    if (page.data.length < pageSize) break;
+  }
+  return places;
 }

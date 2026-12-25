@@ -1,71 +1,64 @@
 import { revalidateTag } from "next/cache";
+import {
+  changesPublicPlaces,
+  downstreamHeaders,
+  isSafePath,
+  readLimitedBody,
+  upstreamHeaders,
+} from "../../../src/lib/apiProxy.js";
 
 const API_SERVER_URL = process.env.API_SERVER_URL ?? "http://localhost:8787";
 
-// Proxy semua request /api/* ke server BE (Express).
-async function fetchWithRetry(targetUrl, init, retries = 1) {
+async function fetchUpstream(targetUrl, init, canRetry) {
   try {
     return await fetch(targetUrl, { ...init, signal: AbortSignal.timeout(15000) });
-  } catch (err) {
-    const causeCode = err?.cause?.code;
-    const isRetryable = causeCode === "ECONNRESET" || causeCode === "ETIMEDOUT" || err?.code === "ECONNRESET" || String(err?.message ?? "").includes("ECONNRESET") || String(err?.message ?? "").includes("fetch failed");
-    if (retries > 0 && isRetryable) {
-      await new Promise((r) => setTimeout(r, 300));
-      return fetchWithRetry(targetUrl, init, retries - 1);
-    }
-    throw err;
+  } catch (error) {
+    // Koneksi lama yang diputus BE. Penulisan tidak diulang, supaya tidak tersimpan dua kali.
+    if (!canRetry || error.name === "TimeoutError") throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return fetch(targetUrl, { ...init, signal: AbortSignal.timeout(15000) });
   }
 }
 
+// Proxy semua request /api/* ke server BE (Express).
 async function proxy(request, { params }) {
   const { path } = await params;
+  if (!isSafePath(path)) return Response.json({ error: "Not found" }, { status: 404 });
 
-  const sourceUrl = new URL(request.url);
-  const targetUrl = new URL(`/api/${path.join("/")}${sourceUrl.search}`, API_SERVER_URL);
-  const headers = new Headers(request.headers);
-  const hasBody = request.method !== "GET" && request.method !== "HEAD";
-  const body = hasBody ? await request.text() : undefined;
+  const isRead = request.method === "GET" || request.method === "HEAD";
+  const body = isRead ? undefined : await readLimitedBody(request);
+  if (body === null) return Response.json({ error: "Kiriman terlalu besar" }, { status: 413 });
 
-  headers.delete("host");
-  headers.delete("content-length");
-  headers.delete("content-encoding");
-  headers.delete("connection");
+  const targetUrl = new URL(`/api/${path.join("/")}`, API_SERVER_URL);
+  targetUrl.search = new URL(request.url).search;
 
   let response;
   try {
-    response = await fetchWithRetry(targetUrl, { method: request.method, headers, body, cache: "no-store", redirect: "manual" });
-  } catch (err) {
-    const cause = err?.cause ?? err;
-    console.error(`[proxy] fetch failed ${request.method} ${targetUrl.toString()} -> ${API_SERVER_URL}:`, cause?.code ?? err?.code ?? err?.message, cause);
-    return new Response(JSON.stringify({ error: "Upstream unavailable", details: cause?.code ?? err?.message ?? "ECONNRESET" }), { status: 502, headers: { "Content-Type": "application/json" } });
+    response = await fetchUpstream(
+      targetUrl,
+      {
+        method: request.method,
+        headers: upstreamHeaders(request.headers),
+        body: body?.byteLength ? body : undefined,
+        cache: "no-store",
+        redirect: "manual",
+      },
+      isRead,
+    );
+  } catch (error) {
+    console.error(`[proxy] ${request.method} ${targetUrl.pathname} gagal:`, error?.cause?.code ?? error?.message);
+    return Response.json({ error: "Server sedang tidak bisa dihubungi" }, { status: 502 });
   }
 
-  if (hasBody && response.ok) {
-    revalidateApiTags(path, body);
+  // expire: 0 = langsung hilang, supaya tempat yang ditolak tidak sempat tampil lagi.
+  if (!isRead && response.ok && changesPublicPlaces(path)) {
+    revalidateTag("places", { expire: 0 });
   }
 
-  const responseHeaders = new Headers(response.headers);
-  responseHeaders.delete("content-encoding");
-  responseHeaders.delete("content-length");
-
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
-}
-
-function revalidateApiTags(path, body) {
-  const [resource, scope, id] = path;
-  const tags = new Set();
-  if (resource === "places") { tags.add("places"); if (id) tags.add(`place:${id}`); }
-  if (resource === "reviews") { tags.add("places"); const placeId = readJsonNumber(body, "placeId"); if (placeId) tags.add(`place:${placeId}`); }
-  if (resource === "wifi") { tags.add("places"); const credId = id ? Number(id) : null; if (credId) tags.add(`place:wifi:${credId}`); const placeId = readJsonNumber(body, "placeId"); if (placeId) tags.add(`place:${placeId}`); }
-  if (resource === "places" && scope && id === "speedtest") { tags.add("places"); const pid = Number(scope); if (Number.isFinite(pid)) tags.add(`place:${pid}`); const bodyPlace = readJsonNumber(body, "placeId"); if (bodyPlace) tags.add(`place:${bodyPlace}`); }
-  if (resource === "admin" && scope === "submissions") { tags.add("places"); if (id) tags.add(`place:${id}`); }
-  if (resource === "admin" && scope === "wifi") { tags.add("places"); if (id) tags.add(`place:${id}`); }
-  if (resource === "admin" && scope === "google-places") { tags.add("places"); if (id) tags.add(`place:${id}`); }
-  if (resource === "admin" && scope === "users") tags.add("places");
-  for (const tag of tags) revalidateTag(tag, "max");
-}
-function readJsonNumber(body, key) {
-  try { const value = JSON.parse(body || "{}")?.[key]; const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : null; } catch { return null; }
+  return new Response(response.body, {
+    status: response.status,
+    headers: downstreamHeaders(response.headers),
+  });
 }
 
 export const GET = proxy;

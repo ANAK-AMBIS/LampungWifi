@@ -109,6 +109,12 @@ export function SpeedTestWidget({ place, placeId: placeIdProp, initialStats, ini
       const lng = pos.coords.longitude;
       const accuracy = pos.coords.accuracy ?? null;
       const dist = haversineMeters(Number(placeLat), Number(placeLng), lat, lng);
+      if (accuracy != null && accuracy > MAX_DISTANCE_M) {
+        const text = `Lokasi kurang akurat (±${Math.round(accuracy)} m). Aktifkan GPS atau pindah ke dekat jendela, lalu coba lagi.`;
+        setGeo({ status: "error", distance: null, accuracy, lat: null, lng: null, error: text });
+        setMsg({ tone: "danger", text });
+        return null;
+      }
       const ok = dist <= MAX_DISTANCE_M;
       setGeo({ status: ok ? "ok" : "out", distance: dist, accuracy, lat, lng, error: ok ? "" : `Di luar jangkauan (${formatDistance(dist)} > ${formatDistance(MAX_DISTANCE_M)}). Mendekat ke lokasi.` });
       if (!ok) {
@@ -231,23 +237,8 @@ export function SpeedTestWidget({ place, placeId: placeIdProp, initialStats, ini
           setStatus("saving");
           setMsg({ tone: "muted", text: "Menyimpan hasil ke sistem..." });
 
-          let safeRaw = summary;
-          try {
-            const serialized = JSON.stringify(summary);
-            if (serialized.length > 400_000) {
-              safeRaw = {
-                download: summary.download ?? null,
-                upload: summary.upload ?? null,
-                latency: summary.latency ?? null,
-                jitter: summary.jitter ?? null,
-                packetLoss: summary.packetLoss ?? null,
-                latencyPoints: Array.isArray(summary.latencyPoints) ? summary.latencyPoints.slice(0, 20) : undefined,
-              };
-              if (JSON.stringify(safeRaw).length > 400_000) safeRaw = null;
-            }
-          } catch {
-            safeRaw = null;
-          }
+          // Batas ukuran yang sama ada di BE/src/requestSchemas.js.
+          const safeRaw = JSON.stringify(summary).length <= 8000 ? summary : null;
 
           await saveSpeedResult(placeId, {
             downloadMbps: Math.round(dlMbps * 10) / 10,
@@ -332,10 +323,13 @@ export function SpeedTestWidget({ place, placeId: placeIdProp, initialStats, ini
 
       {stats?.count ? (
         <dl className="speed-summary">
-          <div><dt>Rata-rata unduh</dt><dd>{stats.avg_download != null ? <>{formatMbps(stats.avg_download)} <small>Mbps</small></> : "-"}</dd></div>
-          <div><dt>Rata-rata unggah</dt><dd>{stats.avg_upload != null ? <>{formatMbps(stats.avg_upload)} <small>Mbps</small></> : "-"}</dd></div>
-          <div><dt>Rata-rata ping</dt><dd>{stats.avg_ping != null ? <>{Math.round(stats.avg_ping)} <small>ms</small></> : "-"}</dd></div>
+          <div><dt>Median unduh</dt><dd>{stats.avg_download != null ? <>{formatMbps(stats.avg_download)} <small>Mbps</small></> : "-"}</dd></div>
+          <div><dt>Median unggah</dt><dd>{stats.avg_upload != null ? <>{formatMbps(stats.avg_upload)} <small>Mbps</small></> : "-"}</dd></div>
+          <div><dt>Median ping</dt><dd>{stats.avg_ping != null ? <>{Math.round(stats.avg_ping)} <small>ms</small></> : "-"}</dd></div>
         </dl>
+      ) : null}
+      {stats?.count ? (
+        <p className="form-hint">Dilaporkan {stats.testers ?? stats.count} pengunjung dari perangkat masing-masing, bukan hasil ukur BalamWiFi.</p>
       ) : null}
 
       {!hasCoords ? (

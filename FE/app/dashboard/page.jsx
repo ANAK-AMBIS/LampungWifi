@@ -7,6 +7,7 @@ import { SubmitPlaceForm } from "../../src/components/SubmitPlaceForm";
 import { EmptyState, StatusPill } from "../../src/components/ui";
 import { UserBadge } from "../../src/components/UserBadge";
 import { localizeLabel } from "../../src/lib/constants";
+import { useToast } from "../../src/components/Toast";
 import { useAuth } from "../../src/lib/useAuth";
 
 const statusLabels = {
@@ -17,6 +18,7 @@ const statusLabels = {
 
 export default function DashboardPage() {
   const { user, signOut } = useAuth();
+  const toast = useToast();
   const router = useRouter();
   const signingOut = useRef(false);
   const [submissions, setSubmissions] = useState(null);
@@ -56,7 +58,10 @@ export default function DashboardPage() {
 
   function handleSignOut() {
     signingOut.current = true;
-    signOut().catch(() => { signingOut.current = false; });
+    signOut().catch(() => {
+      signingOut.current = false;
+      toast.error("Gagal keluar, kamu masih masuk. Coba lagi.");
+    });
   }
 
   return (

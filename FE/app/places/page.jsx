@@ -14,8 +14,6 @@ export const metadata = {
   },
 };
 
-export const revalidate = 60;
-
 export default async function Page({ searchParams }) {
   const resolvedSearchParams = await searchParams;
   const filters = readFilters(resolvedSearchParams);

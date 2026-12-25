@@ -39,7 +39,8 @@ export function useAuth() {
   }, []);
 
   const signOut = useCallback(async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) throw new Error("Gagal keluar. Coba lagi.");
     setUser(null);
   }, []);
 

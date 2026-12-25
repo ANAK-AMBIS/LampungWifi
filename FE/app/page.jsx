@@ -17,5 +17,10 @@ export const revalidate = 60;
 
 export default async function Page() {
   const initialFeatured = await placesState({ limit: 6 });
+  // Saat BE mati, melempar error membuat Next tetap memakai halaman terakhir yang berhasil.
+  const isBuild = process.env.NEXT_PHASE === "phase-production-build";
+  if (initialFeatured.error && process.env.NODE_ENV === "production" && !isBuild) {
+    throw new Error(initialFeatured.error);
+  }
   return <HomePage initialFeatured={initialFeatured} />;
 }

@@ -1,9 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
 import { useEffect, useState } from "react";
-import { createReview, getPlace, submitWifiCredential, rateWifiCredential } from "../api";
+import { createReview, getPlace, getReviews, submitWifiCredential, rateWifiCredential } from "../api";
 import { bandOptions, localizeLabel, passwordSourceOptions } from "../lib/constants";
 import { buildMapsUrl, formatDate, formatMbps } from "../lib/format";
 import { useAuth } from "../lib/useAuth";
@@ -18,7 +17,9 @@ import {
   SectionHeader,
   StarMeter,
   StatusPill,
+  UserImage,
 } from "../components/ui";
+import { imageKind } from "../lib/images.js";
 import { GooglePhotoCredit, useGooglePhoto } from "../components/GooglePhoto";
 import { LoginGate } from "../components/LoginGate";
 import { StarInput } from "../components/FormControls";
@@ -61,6 +62,8 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
   });
   const [reviewMessage, setReviewMessage] = useState({ tone: "", text: "" });
   const [sendingReview, setSendingReview] = useState(false);
+  const [moreReviews, setMoreReviews] = useState([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
   const [wifiForm, setWifiForm] = useState({ ssid: "", band: "auto", password: "", passwordSource: "", accessNotes: "" });
   const [wifiMessage, setWifiMessage] = useState({ tone: "", text: "" });
   const [sendingWifi, setSendingWifi] = useState(false);
@@ -70,8 +73,21 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
   const [memberDataFailed, setMemberDataFailed] = useState(false);
   const [wifiRateMsg, setWifiRateMsg] = useState({ tone: "", text: "" });
 
+  async function loadMoreReviews() {
+    setLoadingReviews(true);
+    try {
+      const page = await getReviews(placeId, { limit: 20, offset: place.reviews.length + moreReviews.length });
+      setMoreReviews((current) => [...current, ...page.data]);
+    } catch (error) {
+      setReviewMessage({ tone: "danger", text: error.message });
+    } finally {
+      setLoadingReviews(false);
+    }
+  }
+
   async function refreshPlace() {
     const refreshed = await getPlace(placeId);
+    setMoreReviews([]);
     setState((current) => ({
       ...current,
       place: refreshed.data,
@@ -211,6 +227,8 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
   const wifiCreds = place.wifi_credentials || [];
   const visibleWifi = showAllWifi ? wifiCreds : wifiCreds.slice(0, 2);
   const needsLoginForPw = maskedForGuest;
+  const hasOwnPhoto = Boolean(imageKind(place.image_url));
+  const reviews = [...(place.reviews ?? []), ...moreReviews];
   const showGooglePhoto = Boolean(googlePhoto) && !googlePhotoFailed;
 
   return (
@@ -221,9 +239,9 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
       </Link>
 
       <article className={`detail-hero tone--${place.image_tone || "lagoon"}`}>
-        <div className={`detail-hero__media tone-media${place.image_url || showGooglePhoto ? " detail-hero__media--photo" : ""}`}>
-          {place.image_url ? (
-            <Image src={place.image_url} alt={`Foto ${place.name}`} width={1180} height={480} sizes="(max-width: 1200px) 100vw, 1180px" priority />
+        <div className={`detail-hero__media tone-media${hasOwnPhoto || showGooglePhoto ? " detail-hero__media--photo" : ""}`}>
+          {hasOwnPhoto ? (
+            <UserImage src={place.image_url} alt={`Foto ${place.name}`} width={1180} height={480} sizes="(max-width: 1200px) 100vw, 1180px" priority />
           ) : showGooglePhoto ? (
             // Sengaja bukan next/image: pengoptimalnya menyimpan salinan, dan itu dilarang Google.
             <img src={googlePhoto.url} alt={`Foto ${place.name}`} referrerPolicy="no-referrer" onError={() => setGooglePhotoFailed(true)} />
@@ -411,14 +429,20 @@ export function PlaceDetailPage({ placeId, initialState = emptyPlaceState }) {
           <section className="panel" id="ulasan">
             <SectionHeader title="Ulasan pengunjung" />
             <div className="review-list">
-              {place.reviews?.length ? place.reviews.map((review) => <ReviewCard key={review.id} review={review} />) : <EmptyState title="Belum ada ulasan" description="Ulasan pertama membantu pengunjung berikutnya." />}
+              {reviews.length ? reviews.map((review) => <ReviewCard key={review.id} review={review} />) : <EmptyState title="Belum ada ulasan" description="Ulasan pertama membantu pengunjung berikutnya." />}
             </div>
+            {reviews.length && reviews.length < place.review_count ? (
+              <button type="button" className="button button--small" onClick={loadMoreReviews} disabled={loadingReviews}>
+                {loadingReviews ? "Memuat..." : `Lihat ulasan lain (${place.review_count - reviews.length})`}
+              </button>
+            ) : null}
             <details className="disclosure">
               <summary>Tulis ulasan</summary>
               <div className="disclosure__body">
                 <LoginGate {...auth} message="Masuk dulu untuk menulis ulasan." />
                 {auth.user ? (
                   <form className="review-form" onSubmit={handleReviewSubmit}>
+                    <p className="form-hint">Satu akun satu ulasan per tempat. Kiriman baru mengganti ulasanmu yang lama.</p>
                     <div className="submit-form__grid">
                       <StarInput label="Kecepatan" value={reviewForm.ratingSpeed} onChange={(ratingSpeed) => setReviewForm((c) => ({ ...c, ratingSpeed }))} />
                       <StarInput label="Kenyamanan" value={reviewForm.ratingComfort} onChange={(ratingComfort) => setReviewForm((c) => ({ ...c, ratingComfort }))} />
