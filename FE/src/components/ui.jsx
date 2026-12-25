@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import Image from 'next/image'
 import { formatDate, formatMbps } from '../lib/format'
+import { imageKind } from '../lib/images.js'
 import { localizeLabel } from '../lib/constants'
 import { UserBadge } from './UserBadge'
 
@@ -49,14 +50,24 @@ export function FacilityList({ place }) {
   )
 }
 
+/** Foto kiriman pengguna. Alamat yang tidak dikenal tidak dimuat sama sekali. */
+export function UserImage({ src, alt = '', width, height, sizes, className, priority = false }) {
+  const kind = imageKind(src)
+  if (kind === 'remote') {
+    return <Image className={className} src={src} alt={alt} width={width} height={height} sizes={sizes} priority={priority} />
+  }
+  if (kind === 'inline') {
+    return <img className={className} src={src} alt={alt} width={width} height={height} loading={priority ? 'eager' : 'lazy'} />
+  }
+  return null
+}
+
 export function PlaceCard({ place }) {
   return (
     <Link href={`/places/${place.id}`} className={`place-card tone--${place.image_tone || 'lagoon'}`}>
       <div className="place-card__media tone-media">
-        {place.image_url?.startsWith('http') ? (
-          <Image src={place.image_url} alt="" width={640} height={360} sizes="(max-width: 760px) 100vw, 33vw" />
-        ) : place.image_url ? (
-          <img src={place.image_url} alt="" loading="lazy" />
+        {imageKind(place.image_url) ? (
+          <UserImage src={place.image_url} width={640} height={360} sizes="(max-width: 760px) 100vw, 33vw" />
         ) : (
           <CategoryIcon category={place.category} size={44} />
         )}
@@ -95,11 +106,7 @@ export function ReviewCard({ review }) {
           <span>Kenyamanan {review.rating_comfort}/5</span>
         </div>
       </div>
-      {review.image_url?.startsWith('http') ? (
-        <Image className="review-card__image" src={review.image_url} alt="" width={720} height={420} sizes="(max-width: 760px) 100vw, 50vw" />
-      ) : review.image_url ? (
-        <img className="review-card__image" src={review.image_url} alt="" loading="lazy" />
-      ) : null}
+      <UserImage className="review-card__image" src={review.image_url} width={720} height={420} sizes="(max-width: 760px) 100vw, 50vw" />
       {review.review_title ? <h3>{review.review_title}</h3> : null}
       <p>{review.comment}</p>
     </article>

@@ -46,6 +46,22 @@ export function createReview(body) {
   });
 }
 
+export function getReviews(placeId, params = {}) {
+  return request(`/places/${placeId}/reviews${buildQuery(params)}`);
+}
+
+export function getAdminReviews(params = {}) {
+  return request(`/admin/reviews${buildQuery(params)}`);
+}
+
+export function deleteReview(reviewId) {
+  return request(`/admin/reviews/${reviewId}`, { method: "DELETE" });
+}
+
+export function logoutAdmin() {
+  return request("/admin/logout", { method: "POST" });
+}
+
 function adminHeaders(token) {
   if (!token) return {};
   return { Authorization: `Bearer ${token}` };

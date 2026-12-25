@@ -1,23 +1,16 @@
 // Cloudflare D1 (SQLite) adapter - mirrors pg/memory store signature
 // Env binding: env.DB (D1Database)
 
+import { PublicError } from "./errors.js";
+import { SPEED_STATS_DAYS, summarizeSpeedTests } from "./speedStats.js";
+
+const REVIEWS_ON_DETAIL = 20;
+const placeNotFound = () => new PublicError(404, "Place not found");
+
 function sanitizeText(value) {
   if (typeof value !== "string") return null;
   const sanitized = value.trim().replace(/\s+/g, " ");
   return sanitized.length ? sanitized : null;
-}
-function round(value) {
-  return Math.round(value * 10) / 10;
-}
-function badgeForUserStore(usersByEmail, email) {
-  if (!usersByEmail) return { role: "member", isTrusted: false };
-  const u = usersByEmail.get(String(email ?? "").toLowerCase());
-  if (!u) return { role: "member", isTrusted: false };
-  return { role: u.role, isTrusted: u.role === "admin" ? false : Boolean(u.is_trusted) };
-}
-function withAuthorBadge(review, usersByEmail) {
-  const b = badgeForUserStore(usersByEmail, review.author_email);
-  return { ...review, author_role: b.role, author_is_trusted: b.isTrusted };
 }
 function mapRatingRow(row) {
   const role = row.rater_role ?? "member";
@@ -163,6 +156,11 @@ function mapWifiRow(row) {
   };
 }
 
+function mapReviewRow(row) {
+  const role = row.author_role ?? "member";
+  return { ...row, author_role: role, author_is_trusted: role === "admin" ? false : Boolean(row.author_is_trusted) };
+}
+
 function buildWhereClauseD1(filters, params, alias = "p") {
   const where = [];
   const query = sanitizeText(filters.q);
@@ -206,6 +204,18 @@ function buildWhereClauseD1(filters, params, alias = "p") {
   return where.length ? `WHERE ${where.join(" AND ")}` : "";
 }
 
+const speedTestColumns = `
+  st.id, st.place_id, st.download_mbps, st.upload_mbps, st.ping_ms, st.jitter_ms,
+  st.loaded_latency_ms, st.packet_loss, st.duration_ms, st.tested_by_name, st.tested_by_email,
+  st.claimed_ssid, st.distance_m, st.verified_via, st.created_at
+`;
+
+const reviewColumns = `
+  r.id, r.place_id, r.author_name, r.author_email, r.review_title, r.rating_speed, r.rating_comfort,
+  CASE WHEN r.image_url LIKE 'data:%' THEN '/api/reviews/' || r.id || '/image' ELSE r.image_url END AS image_url,
+  r.comment, r.created_at
+`;
+
 const placeListColumns = `
   p.id,
   p.name,
@@ -216,7 +226,6 @@ const placeListColumns = `
   p.longitude,
   p.wifi_available,
   p.wifi_access_type,
-  p.wifi_password,
   p.password_source,
   p.access_notes,
   p.wifi_speed_mbps,
@@ -229,7 +238,7 @@ const placeListColumns = `
   p.map_context,
   p.operating_hours,
   p.image_tone,
-  p.image_url,
+  CASE WHEN p.image_url LIKE 'data:%' THEN '/api/places/' || p.id || '/image' ELSE p.image_url END AS image_url,
   p.submitter_name,
   p.submitter_email,
   p.wifi_ssid,
@@ -257,15 +266,28 @@ export function createD1Store(d1) {
       .run();
   }
 
-  async function getUsersByEmailMap() {
-    try {
-      const res = await d1.prepare("SELECT * FROM users").all();
-      const map = new Map();
-      for (const u of res.results ?? []) map.set(String(u.email ?? "").toLowerCase(), u);
-      return map;
-    } catch {
-      return new Map();
-    }
+  async function loadReviews(placeId, limit, offset) {
+    const res = await d1
+      .prepare(
+        `SELECT ${reviewColumns}, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted FROM reviews r LEFT JOIN users u_author ON u_author.email = r.author_email WHERE r.place_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?`
+      )
+      .bind(placeId, limit, offset)
+      .all();
+    return (res.results ?? []).map(mapReviewRow);
+  }
+
+  // created_at berformat ISO, jadi batas waktunya harus berformat sama saat dibandingkan.
+  async function loadSpeedStats(placeId) {
+    const since = new Date(Date.now() - SPEED_STATS_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const recent = await d1
+      .prepare(`SELECT tested_by_email, download_mbps, upload_mbps, ping_ms, jitter_ms, created_at FROM speed_tests WHERE place_id = ? AND created_at > ?`)
+      .bind(placeId, since)
+      .all();
+    const overall = await d1
+      .prepare(`SELECT COUNT(*) AS total, MAX(created_at) AS last_test_at FROM speed_tests WHERE place_id = ?`)
+      .bind(placeId)
+      .first();
+    return { ...summarizeSpeedTests(recent.results ?? []), ...overall };
   }
 
   return {
@@ -279,6 +301,15 @@ export function createD1Store(d1) {
           )
           .run();
       } catch (_e) { void _e; }
+    },
+    async isSessionRevoked(fingerprint) {
+      return Boolean(await d1.prepare("SELECT 1 AS found FROM revoked_sessions WHERE fingerprint = ?").bind(fingerprint).first());
+    },
+    async revokeSession(fingerprint, expiresAt) {
+      await d1.batch([
+        d1.prepare("DELETE FROM revoked_sessions WHERE expires_at < ?").bind(new Date().toISOString()),
+        d1.prepare("INSERT INTO revoked_sessions (fingerprint, expires_at) VALUES (?, ?) ON CONFLICT DO NOTHING").bind(fingerprint, expiresAt.toISOString()),
+      ]);
     },
     async getUserByEmail(email) {
       const row = await d1.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
@@ -339,17 +370,7 @@ export function createD1Store(d1) {
       const isAuth = Boolean(opts.isAuthenticated);
       const basePlace = mapRow(placeRow);
       const maskedPlace = applyHypeMask(basePlace, isAuth);
-      const usersByEmail = await getUsersByEmailMap();
-      // reviews
-      let reviewsRes;
-      try {
-        reviewsRes = await d1
-          .prepare(
-            `SELECT r.id, r.place_id, r.author_name, r.author_email, r.review_title, r.rating_speed, r.rating_comfort, r.image_url, r.comment, r.created_at, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted FROM reviews r LEFT JOIN users u_author ON u_author.email = r.author_email WHERE r.place_id = ? ORDER BY r.created_at DESC`
-          )
-          .bind(placeId)
-          .all();
-      } catch (_e) { void _e; reviewsRes = { results: [] }; }
+      const placeReviews = await loadReviews(placeId, REVIEWS_ON_DETAIL, 0);
       // related
       let relatedRes;
       try {
@@ -386,28 +407,15 @@ export function createD1Store(d1) {
       let speedStats = { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null, total: 0, last_test_at: null };
       try {
         const st = await d1
-          .prepare(`SELECT st.*, u_tester.role AS tested_by_role, u_tester.is_trusted AS tested_by_is_trusted FROM speed_tests st LEFT JOIN users u_tester ON u_tester.email = st.tested_by_email WHERE st.place_id = ? ORDER BY st.created_at DESC LIMIT 5`)
+          .prepare(`SELECT ${speedTestColumns}, u_tester.role AS tested_by_role, u_tester.is_trusted AS tested_by_is_trusted FROM speed_tests st LEFT JOIN users u_tester ON u_tester.email = st.tested_by_email WHERE st.place_id = ? ORDER BY st.created_at DESC LIMIT 5`)
           .bind(placeId)
           .all();
         speedTestsRaw = (st.results ?? []).map(mapSpeedRow);
-        const stats = await d1
-          .prepare(`SELECT COUNT(*) as count, AVG(download_mbps) as avg_download, AVG(upload_mbps) as avg_upload, AVG(ping_ms) as avg_ping, AVG(jitter_ms) as avg_jitter FROM speed_tests WHERE place_id = ? AND created_at > datetime('now','-30 days')`)
-          .bind(placeId)
-          .first();
-        const totalRes = await d1.prepare(`SELECT COUNT(*) as total, MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = ?`).bind(placeId).first();
-        speedStats = {
-          count: Number(stats?.count ?? 0),
-          avg_download: stats?.avg_download != null ? round(Number(stats.avg_download)) : null,
-          avg_upload: stats?.avg_upload != null ? round(Number(stats.avg_upload)) : null,
-          avg_ping: stats?.avg_ping != null ? round(Number(stats.avg_ping)) : null,
-          avg_jitter: stats?.avg_jitter != null ? round(Number(stats.avg_jitter)) : null,
-          total: Number(totalRes?.total ?? 0),
-          last_test_at: totalRes?.last_test_at ?? null,
-        };
+        speedStats = await loadSpeedStats(placeId);
       } catch (_e) { void _e; }
       return {
         ...maskedPlace,
-        reviews: (reviewsRes.results ?? []).map((r) => withAuthorBadge(r, usersByEmail)),
+        reviews: placeReviews,
         wifi_credentials: credsWithRatings,
         wifi_credentials_total: wifiCredsRaw.length,
         speed_tests: speedTestsRaw,
@@ -426,16 +434,57 @@ export function createD1Store(d1) {
       await refreshPlaceMetrics(res.id);
       return mapRow({ ...res, avg_rating: 0, avg_speed_rating: 0, avg_comfort_rating: 0, review_count: 0 });
     },
-    async createReview(payload) {
+    async saveReview(payload) {
       const n = normalizeReviewPayload(payload);
-      const placeCheck = await d1.prepare("SELECT status FROM places WHERE id = ?").bind(n.place_id).first();
-      if (!placeCheck || placeCheck.status !== "approved") throw new Error("Review can only be added to approved places");
-      const res = await d1
-        .prepare(`INSERT INTO reviews (place_id, author_name, author_email, review_title, rating_speed, rating_comfort, image_url, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+      const place = await d1.prepare("SELECT status FROM places WHERE id = ?").bind(n.place_id).first();
+      if (place?.status !== "approved") throw placeNotFound();
+      const existing = await d1
+        .prepare("SELECT id FROM reviews WHERE place_id = ? AND author_email = ?")
+        .bind(n.place_id, n.author_email)
+        .first();
+      const saved = await d1
+        .prepare(
+          `INSERT INTO reviews (place_id, author_name, author_email, review_title, rating_speed, rating_comfort, image_url, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (place_id, author_email) DO UPDATE SET author_name = excluded.author_name, review_title = excluded.review_title, rating_speed = excluded.rating_speed, rating_comfort = excluded.rating_comfort, image_url = excluded.image_url, comment = excluded.comment
+           RETURNING *`
+        )
         .bind(n.place_id, n.author_name, n.author_email, n.review_title, n.rating_speed, n.rating_comfort, n.image_url, n.comment)
         .first();
       await refreshPlaceMetrics(n.place_id);
-      return res;
+      return { review: saved, updated: Boolean(existing) };
+    },
+    async listReviews(placeId, { limit = REVIEWS_ON_DETAIL, offset = 0 } = {}) {
+      const count = await d1.prepare("SELECT COUNT(*) AS total FROM reviews WHERE place_id = ?").bind(placeId).first();
+      return { data: await loadReviews(placeId, limit, offset), total: Number(count?.total ?? 0) };
+    },
+    async listAdminReviews({ limit = 50, offset = 0 } = {}) {
+      const res = await d1
+        .prepare(
+          `SELECT ${reviewColumns}, p.name AS place_name, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted
+           FROM reviews r JOIN places p ON p.id = r.place_id LEFT JOIN users u_author ON u_author.email = r.author_email
+           ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?`
+        )
+        .bind(limit, offset)
+        .all();
+      const count = await d1.prepare("SELECT COUNT(*) AS total FROM reviews").first();
+      return { data: (res.results ?? []).map(mapReviewRow), total: Number(count?.total ?? 0) };
+    },
+    async deleteReview(reviewId) {
+      const removed = await d1.prepare("DELETE FROM reviews WHERE id = ? RETURNING place_id").bind(reviewId).first();
+      if (!removed) return null;
+      await refreshPlaceMetrics(removed.place_id);
+      return removed.place_id;
+    },
+    async getPlaceImage(placeId) {
+      return (await d1.prepare("SELECT status, image_url FROM places WHERE id = ?").bind(placeId).first()) ?? null;
+    },
+    async getReviewImage(reviewId) {
+      return (
+        (await d1
+          .prepare("SELECT p.status, r.image_url FROM reviews r JOIN places p ON p.id = r.place_id WHERE r.id = ?")
+          .bind(reviewId)
+          .first()) ?? null
+      );
     },
     async listAdminSubmissions() {
       const stats = await d1
@@ -465,10 +514,10 @@ export function createD1Store(d1) {
     },
     async listUserReviews(email) {
       const res = await d1
-        .prepare(`SELECT r.*, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted FROM reviews r LEFT JOIN users u_author ON u_author.email = r.author_email WHERE r.author_email = ? ORDER BY r.created_at DESC`)
+        .prepare(`SELECT ${reviewColumns}, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted FROM reviews r LEFT JOIN users u_author ON u_author.email = r.author_email WHERE r.author_email = ? ORDER BY r.created_at DESC`)
         .bind(email)
         .all();
-      return res.results ?? [];
+      return (res.results ?? []).map(mapReviewRow);
     },
     async listWifiCredentials(placeId, opts = {}) {
       const isAuth = Boolean(opts.isAuthenticated);
@@ -500,10 +549,10 @@ export function createD1Store(d1) {
     },
     async createWifiCredential(payload) {
       const n = normalizeWifiPayload(payload);
-      if (!n.ssid) throw new Error("SSID wajib diisi");
+      if (!n.ssid) throw new PublicError(400, "SSID wajib diisi");
       const placeCheck = await d1.prepare("SELECT status FROM places WHERE id = ?").bind(n.place_id).first();
-      if (!placeCheck || placeCheck.status !== "approved") throw new Error("Place not found or not approved");
-      if (n.password && !n.password_source) throw new Error("password_source wajib saat password diisi");
+      if (!placeCheck || placeCheck.status !== "approved") throw placeNotFound();
+      if (n.password && !n.password_source) throw new PublicError(400, "password_source wajib saat password diisi");
       const band = ["2.4GHz", "5GHz", "6GHz", "auto"].includes(n.band) ? n.band : "auto";
       const res = await d1
         .prepare(`INSERT INTO wifi_credentials (place_id, ssid, password, band, password_source, submitted_by_name, submitted_by_email, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING *`)
@@ -512,8 +561,11 @@ export function createD1Store(d1) {
       return mapWifiRow(res);
     },
     async rateWifiCredential(credentialId, payload) {
-      const cred = await d1.prepare("SELECT * FROM wifi_credentials WHERE id = ?").bind(credentialId).first();
-      if (!cred || cred.status !== "approved") throw new Error("Credential not found or not approved");
+      const cred = await d1
+        .prepare("SELECT 1 AS found FROM wifi_credentials wc JOIN places p ON p.id = wc.place_id WHERE wc.id = ? AND wc.status = 'approved' AND p.status = 'approved'")
+        .bind(credentialId)
+        .first();
+      if (!cred) throw new PublicError(404, "Credential not found");
       try {
         const res = await d1
           .prepare(`INSERT INTO wifi_credential_ratings (credential_id, rater_name, rater_email, rating, comment) VALUES (?, ?, ?, ?, ?) RETURNING *`)
@@ -525,7 +577,7 @@ export function createD1Store(d1) {
           .run();
         return res;
       } catch (e) {
-        if (String(e.message).includes("UNIQUE") || String(e.cause?.message).includes("UNIQUE")) throw new Error("Kamu sudah memberi rating untuk kredensial ini", { cause: e });
+        if (String(e.message).includes("UNIQUE") || String(e.cause?.message).includes("UNIQUE")) throw new PublicError(409, "Kamu sudah memberi rating untuk kredensial ini", { cause: e });
         throw e;
       }
     },
@@ -536,26 +588,56 @@ export function createD1Store(d1) {
       return (res.results ?? []).map(mapWifiRow);
     },
     async updateWifiCredentialStatus(credentialId, status) {
-      const res = await d1.prepare("UPDATE wifi_credentials SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? RETURNING *").bind(status, credentialId).first();
-      if (!res) return null;
+      const cred = await d1.prepare("SELECT * FROM wifi_credentials WHERE id = ?").bind(credentialId).first();
+      if (!cred) return null;
+      const setStatus = d1
+        .prepare("UPDATE wifi_credentials SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .bind(status, credentialId);
+      // batch() di D1 berjalan sebagai satu transaksi.
+      const statements = [setStatus];
       if (status === "approved") {
-        await d1
-          .prepare(`UPDATE places SET wifi_ssid = ?, wifi_password = ?, password_source = ?, wifi_band = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
-          .bind(res.ssid, res.password, res.password_source, res.band, res.place_id)
-          .run();
+        // Simpan WiFi dari kiriman awal sebagai kredensial sebelum ditimpa.
+        statements.unshift(
+          d1
+            .prepare(
+              `INSERT INTO wifi_credentials (place_id, ssid, password, band, password_source, submitted_by_name, submitted_by_email, status, created_at)
+               SELECT p.id, p.wifi_ssid, p.wifi_password, COALESCE(p.wifi_band, 'auto'), p.password_source, COALESCE(p.submitter_name, 'Admin'), COALESCE(p.submitter_email, 'admin@balamwifi.id'), 'approved', p.created_at
+               FROM places p WHERE p.id = ? AND p.wifi_ssid IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM wifi_credentials w WHERE w.place_id = p.id AND w.ssid = p.wifi_ssid AND w.password IS p.wifi_password AND (w.status <> 'pending' OR w.id = ?))`
+            )
+            .bind(cred.place_id, credentialId)
+        );
+        statements.push(
+          d1
+            .prepare(`UPDATE places SET wifi_ssid = ?, wifi_password = ?, password_source = ?, wifi_band = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+            .bind(cred.ssid, cred.password, cred.password_source, cred.band, cred.place_id)
+        );
+      } else if (cred.status === "approved") {
+        // Pakai kredensial lain yang masih disetujui, atau kosongkan.
+        const newest = (column) =>
+          `(SELECT ${column} FROM wifi_credentials n WHERE n.place_id = places.id AND n.status = 'approved' ORDER BY n.created_at DESC, n.id DESC LIMIT 1)`;
+        statements.push(
+          d1
+            .prepare(
+              `UPDATE places SET wifi_ssid = ${newest("ssid")}, wifi_password = ${newest("password")}, password_source = ${newest("password_source")}, wifi_band = ${newest("band")}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+               WHERE id = ? AND (wifi_ssid IS NULL OR wifi_ssid = ?) AND wifi_password IS ?`
+            )
+            .bind(cred.place_id, cred.ssid, cred.password)
+        );
       }
-      return mapWifiRow(res);
+      await d1.batch(statements);
+      return mapWifiRow({ ...cred, status });
     },
     async createSpeedTest(payload, meta = {}) {
       const n = normalizeSpeedPayload(payload);
-      if (!n.place_id || !Number.isFinite(n.place_id)) throw new Error("placeId wajib");
+      if (!n.place_id || !Number.isFinite(n.place_id)) throw new PublicError(400, "placeId wajib");
       const placeCheck = await d1.prepare("SELECT status FROM places WHERE id = ?").bind(n.place_id).first();
-      if (!placeCheck || placeCheck.status !== "approved") throw new Error("Place not found or not approved");
-      if (n.download_mbps == null || !Number.isFinite(n.download_mbps)) throw new Error("downloadMbps wajib");
+      if (!placeCheck || placeCheck.status !== "approved") throw placeNotFound();
+      if (n.download_mbps == null || !Number.isFinite(n.download_mbps)) throw new PublicError(400, "downloadMbps wajib");
       const effectiveEmail = n.tested_by_email || meta.testerEmail;
-      if (!effectiveEmail) throw new Error("tester email wajib");
-      const recent = await d1.prepare(`SELECT COUNT(*) as cnt FROM speed_tests WHERE place_id = ? AND tested_by_email = ? AND created_at > datetime('now','-1 hour')`).bind(n.place_id, effectiveEmail).first();
-      if ((recent?.cnt ?? 0) >= 3) throw new Error("Batas 3 tes per jam per lokasi tercapai");
+      if (!effectiveEmail) throw new PublicError(400, "tester email wajib");
+      const recent = await d1.prepare(`SELECT COUNT(*) as cnt FROM speed_tests WHERE place_id = ? AND tested_by_email = ? AND created_at > ?`).bind(n.place_id, effectiveEmail, new Date(Date.now() - 60 * 60 * 1000).toISOString()).first();
+      if ((recent?.cnt ?? 0) >= 3) throw new PublicError(429, "Batas 3 tes per jam per lokasi tercapai");
       const raw = n.raw_summary ? JSON.stringify(n.raw_summary) : null;
       const res = await d1
         .prepare(
@@ -570,42 +652,17 @@ export function createD1Store(d1) {
       const offset = Math.max(Number(opts.offset ?? 0), 0);
       try {
         const res = await d1
-          .prepare(`SELECT st.*, u_tester.role AS tested_by_role, u_tester.is_trusted AS tested_by_is_trusted FROM speed_tests st LEFT JOIN users u_tester ON u_tester.email = st.tested_by_email WHERE st.place_id = ? ORDER BY st.created_at DESC LIMIT ? OFFSET ?`)
+          .prepare(`SELECT ${speedTestColumns}, u_tester.role AS tested_by_role, u_tester.is_trusted AS tested_by_is_trusted FROM speed_tests st LEFT JOIN users u_tester ON u_tester.email = st.tested_by_email WHERE st.place_id = ? ORDER BY st.created_at DESC LIMIT ? OFFSET ?`)
           .bind(placeId, limit, offset)
           .all();
         const countRes = await d1.prepare(`SELECT COUNT(*) as total FROM speed_tests WHERE place_id = ?`).bind(placeId).first();
-        const statsRes = await d1.prepare(`SELECT COUNT(*) as count, AVG(download_mbps) as avg_download, AVG(upload_mbps) as avg_upload, AVG(ping_ms) as avg_ping, AVG(jitter_ms) as avg_jitter FROM speed_tests WHERE place_id = ? AND created_at > datetime('now','-30 days')`).bind(placeId).first();
-        const overallRes = await d1.prepare(`SELECT MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = ?`).bind(placeId).first();
-        const stats = {
-          count: Number(statsRes?.count ?? 0),
-          avg_download: statsRes?.avg_download != null ? round(Number(statsRes.avg_download)) : null,
-          avg_upload: statsRes?.avg_upload != null ? round(Number(statsRes.avg_upload)) : null,
-          avg_ping: statsRes?.avg_ping != null ? round(Number(statsRes.avg_ping)) : null,
-          avg_jitter: statsRes?.avg_jitter != null ? round(Number(statsRes.avg_jitter)) : null,
-          total: Number(countRes?.total ?? 0),
-          last_test_at: overallRes?.last_test_at ?? null,
-        };
-        return { data: (res.results ?? []).map(mapSpeedRow), total: Number(countRes?.total ?? 0), stats };
+        return { data: (res.results ?? []).map(mapSpeedRow), total: Number(countRes?.total ?? 0), stats: await loadSpeedStats(placeId) };
       } catch (_e) { void _e;
         return { data: [], total: 0, stats: { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null } };
       }
     },
     async getSpeedStats(placeId) {
-      try {
-        const statsRes = await d1.prepare(`SELECT COUNT(*) as count, AVG(download_mbps) as avg_download, AVG(upload_mbps) as avg_upload, AVG(ping_ms) as avg_ping, AVG(jitter_ms) as avg_jitter FROM speed_tests WHERE place_id = ? AND created_at > datetime('now','-30 days')`).bind(placeId).first();
-        const overallRes = await d1.prepare(`SELECT COUNT(*) as total, MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = ?`).bind(placeId).first();
-        return {
-          count: Number(statsRes?.count ?? 0),
-          avg_download: statsRes?.avg_download != null ? round(Number(statsRes.avg_download)) : null,
-          avg_upload: statsRes?.avg_upload != null ? round(Number(statsRes.avg_upload)) : null,
-          avg_ping: statsRes?.avg_ping != null ? round(Number(statsRes.avg_ping)) : null,
-          avg_jitter: statsRes?.avg_jitter != null ? round(Number(statsRes.avg_jitter)) : null,
-          total: Number(overallRes?.total ?? 0),
-          last_test_at: overallRes?.last_test_at ?? null,
-        };
-      } catch (_e) { void _e;
-        return { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null, total: 0, last_test_at: null };
-      }
+      return loadSpeedStats(placeId);
     },
   };
 }

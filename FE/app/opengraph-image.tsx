@@ -1,6 +1,5 @@
 import { ImageResponse } from 'next/og'
 
-export const runtime = 'edge'
 export const alt = 'BalamWiFi | Direktori WiFi Bandar Lampung'
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
@@ -41,16 +40,16 @@ export default async function Image() {
                 height: 48,
                 borderRadius: 14,
                 background: 'white',
-                color: '#5b21d6',
-                fontSize: 26,
               }}
             >
-              ▢
+              <span style={{ width: 20, height: 20, borderRadius: 5, border: '4px solid #5b21d6' }} />
             </span>
             BalamWiFi
           </div>
           <div
             style={{
+              display: 'flex',
+              flexDirection: 'column',
               fontSize: 64,
               fontWeight: 900,
               lineHeight: 1.05,
@@ -58,9 +57,8 @@ export default async function Image() {
               maxWidth: 900,
             }}
           >
-            WiFi Publik
-            <br />
-            Bandar Lampung
+            <span>WiFi Publik</span>
+            <span>Bandar Lampung</span>
           </div>
           <div style={{ fontSize: 22, opacity: 0.92, maxWidth: 760, lineHeight: 1.4 }}>
             Cari kafe, coworking, perpustakaan & area kampus. Laporan kecepatan, ulasan komunitas,

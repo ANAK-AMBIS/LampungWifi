@@ -8,6 +8,9 @@ import {
   updateWifiStatus,
   getAdminUsers,
   updateUser,
+  getAdminReviews,
+  deleteReview,
+  logoutAdmin,
 } from "../api";
 import { localizeLabel } from "../lib/constants";
 import { formatDate, formatMbps } from "../lib/format";
@@ -18,6 +21,7 @@ import {
   MetricTile,
   SectionHeader,
   StatusPill,
+  UserImage,
 } from "../components/ui";
 import { GooglePlacesPanel } from "../components/GooglePlacesPanel";
 import { UserBadge } from "../components/UserBadge";
@@ -38,6 +42,8 @@ export function AdminPage() {
   const [busyWifiId, setBusyWifiId] = useState(null);
   const [users, setUsers] = useState(null);
   const [busyUserId, setBusyUserId] = useState(null);
+  const [reviews, setReviews] = useState({ items: [], total: 0 });
+  const [busyReviewId, setBusyReviewId] = useState(null);
   const [tab, setTab] = useState("places");
 
   useEffect(() => {
@@ -46,10 +52,11 @@ export function AdminPage() {
     async function loadQueue() {
       try {
         setState((current) => ({ ...current, loading: true, error: "" }));
-        const [response, wifiRes, usersRes] = await Promise.all([
+        const [response, wifiRes, usersRes, reviewsRes] = await Promise.all([
           getAdminSubmissions(),
           getAdminWifi().catch(() => ({ data: [] })),
           getAdminUsers().catch(() => ({ data: [] })),
+          getAdminReviews().catch(() => ({ data: [], meta: { total: 0 } })),
         ]);
 
         if (!active) {
@@ -65,6 +72,7 @@ export function AdminPage() {
         });
         setWifiQueue(Array.isArray(wifiRes.data) ? wifiRes.data : wifiRes.data || []);
         setUsers(Array.isArray(usersRes.data) ? usersRes.data : []);
+        setReviews({ items: reviewsRes.data, total: reviewsRes.meta.total });
       } catch (error) {
         if (!active) {
           return;
@@ -114,6 +122,41 @@ export function AdminPage() {
       setIsAuthenticated(true);
     } catch (error) {
       setLoginError(error.message);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logoutAdmin();
+      setState({ loading: false, error: "", source: "", stats: null, submissions: [] });
+      setIsAuthenticated(false);
+    } catch (error) {
+      setState((current) => ({ ...current, error: `Gagal keluar, kamu masih masuk. ${error.message}` }));
+    }
+  }
+
+  async function removeReview(review) {
+    if (!window.confirm(`Hapus ulasan "${review.review_title}" dari ${review.author_name}? Ini tidak bisa dibatalkan.`)) return;
+    setBusyReviewId(review.id);
+    try {
+      await deleteReview(review.id);
+      setReviews((current) => ({
+        items: current.items.filter((item) => item.id !== review.id),
+        total: current.total - 1,
+      }));
+    } catch (error) {
+      setState((current) => ({ ...current, error: error.message }));
+    } finally {
+      setBusyReviewId(null);
+    }
+  }
+
+  async function loadMoreReviews() {
+    try {
+      const page = await getAdminReviews({ offset: reviews.items.length });
+      setReviews((current) => ({ items: [...current.items, ...page.data], total: page.meta.total }));
+    } catch (error) {
+      setState((current) => ({ ...current, error: error.message }));
     }
   }
 
@@ -170,9 +213,9 @@ export function AdminPage() {
           title="Moderasi"
           description="Periksa kiriman warga sebelum tampil di direktori."
           action={
-            <StatusPill tone="muted">
-              Sumber: {state.source || "memuat"}
-            </StatusPill>
+            state.stats ? (
+              <button type="button" className="button button--small" onClick={handleLogout}>Keluar dari admin</button>
+            ) : null
           }
         />
 
@@ -224,6 +267,7 @@ export function AdminPage() {
                 ["places", "Tempat", state.submissions.length],
                 ["wifi", "WiFi", wifiQueue.length],
                 ["photos", "Foto Google"],
+                ["reviews", "Ulasan"],
                 ["users", "Pengguna"],
               ].map(([key, label, count]) => (
                 <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
@@ -258,6 +302,31 @@ export function AdminPage() {
 
             {tab === "photos" ? <GooglePlacesPanel /> : null}
 
+            {tab === "reviews" ? <div className="admin-queue">
+              <SectionHeader title="Ulasan" description="Ulasan langsung tampil tanpa ditinjau. Hapus yang berisi spam atau data pribadi." />
+              {reviews.items.length ? reviews.items.map((review) => (
+                <article key={review.id} className="submission-card">
+                  <div className="submission-card__copy">
+                    <div className="submission-card__head">
+                      <div><h3>{review.review_title}</h3><p>{review.place_name}</p></div>
+                    </div>
+                    <p>Kecepatan {review.rating_speed}/5, kenyamanan {review.rating_comfort}/5</p>
+                    <p>{review.comment}</p>
+                    <UserImage className="submission-card__photo" src={review.image_url} alt="Foto ulasan" width={320} height={180} />
+                    <small>{review.author_name}{review.author_email ? ` (${review.author_email})` : ""}, {formatDate(review.created_at)}</small>
+                  </div>
+                  <div className="submission-card__actions">
+                    <button type="button" className="button button--ghost" disabled={busyReviewId === review.id} onClick={() => removeReview(review)}>
+                      {busyReviewId === review.id ? "Menghapus..." : "Hapus ulasan"}
+                    </button>
+                  </div>
+                </article>
+              )) : <EmptyState title="Belum ada ulasan" description="Ulasan pengunjung akan muncul di sini." />}
+              {reviews.items.length < reviews.total ? (
+                <button type="button" className="button button--small" onClick={loadMoreReviews}>Lihat ulasan lain ({reviews.total - reviews.items.length})</button>
+              ) : null}
+            </div> : null}
+
             {tab === "places" ? <div className="admin-queue">
               <SectionHeader title="Tempat baru" description="Pastikan alamat, cara akses, dan sumber password jelas." />
               {state.submissions.length ? null : (
@@ -269,7 +338,7 @@ export function AdminPage() {
                     <div className="submission-card__head">
                       <div>
                         <h3>{submission.name}</h3>
-                        <p>{submission.address}</p>
+                        <p>{submission.address}, {submission.district}</p>
                       </div>
                       <StatusPill
                         tone={
@@ -298,8 +367,12 @@ export function AdminPage() {
                     <p>
                       {submission.access_notes || "Belum ada catatan akses."}
                     </p>
+                    {submission.map_context ? <p>Patokan: {submission.map_context}</p> : null}
+                    {submission.operating_hours ? <p>Jam buka: {submission.operating_hours}</p> : null}
+                    <UserImage className="submission-card__photo" src={submission.image_url} alt={`Foto ${submission.name}`} width={320} height={180} />
                     <small>
-                      Dibuat {formatDate(submission.created_at)}. Sumber
+                      Dibuat {formatDate(submission.created_at)}. Password WiFi:{" "}
+                      {submission.wifi_password || "tidak ada"}. Sumber
                       password:{" "}
                       {localizeLabel(submission.password_source) ||
                         "belum diisi"}

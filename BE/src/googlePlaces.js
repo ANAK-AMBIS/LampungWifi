@@ -47,6 +47,10 @@ export function createGooglePlaces({
   const key = apiKey?.trim();
   let photoDay = "";
   let photosToday = 0;
+  // Satu pengunjung tidak boleh menghabiskan jatah harian semua orang.
+  const dailyPerClient = Math.max(1, Math.ceil(dailyPhotoLimit / 5));
+  let photosPerClient = new Map();
+  const inFlight = new Map();
 
   async function call(path, { fieldMask, ...init } = {}) {
     const response = await fetchImpl(`${API_BASE}/${path}`, {
@@ -65,15 +69,40 @@ export function createGooglePlaces({
   }
 
   // Rem biaya sederhana per proses. Batas utamanya tetap kuota di Google Cloud.
-  function takePhotoQuota() {
+  function takePhotoQuota(client) {
     const today = now().toISOString().slice(0, 10);
     if (today !== photoDay) {
       photoDay = today;
       photosToday = 0;
+      photosPerClient = new Map();
     }
-    if (photosToday >= dailyPhotoLimit) return false;
+    const used = photosPerClient.get(client) ?? 0;
+    if (photosToday >= dailyPhotoLimit || used >= dailyPerClient) return false;
     photosToday += 1;
+    photosPerClient.set(client, used + 1);
     return true;
+  }
+
+  async function fetchPhoto(googlePlaceId, placeName) {
+    const details = await call(`places/${googlePlaceId}`, { fieldMask: "photos" });
+    const photo = pickPhoto(details.photos, placeName);
+    if (!photo) return null;
+
+    const media = await call(
+      `${photo.name}/media?maxWidthPx=1200&skipHttpRedirect=true`,
+    );
+    const url = safeHttpsUrl(media.photoUri);
+    if (!url) return null;
+
+    return {
+      url,
+      authors: (photo.authorAttributions ?? [])
+        .filter((author) => author.displayName)
+        .map((author) => ({
+          name: author.displayName,
+          url: safeHttpsUrl(author.uri),
+        })),
+    };
   }
 
   return {
@@ -114,30 +143,18 @@ export function createGooglePlaces({
       }));
     },
 
-    /** Foto terbaik sebuah tempat, atau null kalau tidak ada yang layak atau kuota habis. */
-    async getPhoto(googlePlaceId, placeName) {
+    /**
+     * Foto terbaik sebuah tempat, atau null kalau tidak ada yang layak atau kuota habis.
+     * Permintaan yang datang bersamaan untuk tempat yang sama digabung jadi satu.
+     */
+    async getPhoto(googlePlaceId, placeName, client = "anon") {
       if (!key || !isGooglePlaceId(googlePlaceId)) return null;
-      if (!takePhotoQuota()) return null;
-
-      const details = await call(`places/${googlePlaceId}`, { fieldMask: "photos" });
-      const photo = pickPhoto(details.photos, placeName);
-      if (!photo) return null;
-
-      const media = await call(
-        `${photo.name}/media?maxWidthPx=1200&skipHttpRedirect=true`,
-      );
-      const url = safeHttpsUrl(media.photoUri);
-      if (!url) return null;
-
-      return {
-        url,
-        authors: (photo.authorAttributions ?? [])
-          .filter((author) => author.displayName)
-          .map((author) => ({
-            name: author.displayName,
-            url: safeHttpsUrl(author.uri),
-          })),
-      };
+      const running = inFlight.get(googlePlaceId);
+      if (running) return running;
+      if (!takePhotoQuota(client)) return null;
+      const request = fetchPhoto(googlePlaceId, placeName).finally(() => inFlight.delete(googlePlaceId));
+      inFlight.set(googlePlaceId, request);
+      return request;
     },
   };
 }

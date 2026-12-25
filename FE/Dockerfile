@@ -27,13 +27,15 @@ COPY FE/package.json FE/
 COPY BE/package.json BE/
 RUN npm ci --omit=dev --workspace FE && npm cache clean --force
 
-COPY --from=builder /app/FE/.next ./FE/.next
+# Next menulis cache halaman dan gambar ke .next saat berjalan.
+COPY --from=builder --chown=app:app /app/FE/.next ./FE/.next
 COPY --from=builder /app/FE/public ./FE/public
-COPY --from=builder /app/FE/next.config.js ./FE/
+COPY --from=builder /app/FE/next.config.js /app/FE/server.js ./FE/
+COPY --from=builder /app/FE/src/lib ./FE/src/lib
 
 USER app
 WORKDIR /app/FE
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://localhost:3000/ || exit 1
 
-CMD ["npx", "next", "start"]
+CMD ["node", "server.js"]

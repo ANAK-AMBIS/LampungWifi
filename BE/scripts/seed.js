@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import pg from "pg";
+import { databaseConfig } from "../src/databaseConfig.js";
 import { seedPlaces, seedReviews, seedUsers } from "../src/seedData.js";
 
 dotenv.config();
@@ -15,10 +16,9 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL missing. Add it to .env before seeding.");
 }
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
-});
+const pool = new Pool(
+  databaseConfig(process.env.DATABASE_URL, { caFile: process.env.DATABASE_CA_FILE }),
+);
 
 async function seedUsersTable(client) {
   // backfill pre-existing contributor emails into users table (idempotent)
@@ -56,16 +56,23 @@ async function seedPlacesTable(client) {
           wifi_access_type, wifi_password, password_source, access_notes, wifi_speed_mbps,
           upload_mbps, ping_ms, has_power_outlets, open_24_hours, quiet_zone,
           ambience_label, map_context, operating_hours, image_tone, image_url,
-          submitter_name, submitter_email, status, created_at, updated_at
+          submitter_name, submitter_email, status, created_at, updated_at,
+          wifi_ssid, wifi_band, is_hype
         )
         VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
           $9, $10, $11, $12, $13,
           $14, $15, $16, $17, $18,
           $19, $20, $21, $22, $23,
-          $24, $25, $26, $27, $28
+          $24, $25, $26, $27, $28,
+          $29, $30, $31
         )
-        ON CONFLICT (id) DO NOTHING
+        -- Database lama di-seed tanpa tiga kolom ini, sehingga password tempat hype terbuka.
+        ON CONFLICT (id) DO UPDATE
+        SET is_hype = places.is_hype OR EXCLUDED.is_hype,
+            wifi_ssid = COALESCE(places.wifi_ssid, EXCLUDED.wifi_ssid),
+            wifi_band = COALESCE(places.wifi_band, EXCLUDED.wifi_band)
+        WHERE places.name = EXCLUDED.name
       `,
       [
         place.id,
@@ -96,6 +103,9 @@ async function seedPlacesTable(client) {
         place.status,
         place.created_at,
         place.updated_at,
+        place.wifi_ssid ?? null,
+        place.wifi_band ?? null,
+        Boolean(place.is_hype),
       ],
     );
   }

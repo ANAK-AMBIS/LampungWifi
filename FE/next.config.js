@@ -1,19 +1,22 @@
-const defaultImageHosts = ['i.ibb.co', 'images.unsplash.com', 'lh3.googleusercontent.com']
-const imageHosts = (process.env.NEXT_IMAGE_REMOTE_HOSTS ?? defaultImageHosts.join(','))
-  .split(',')
-  .map((host) => host.trim())
-  .filter(Boolean)
+import { imageHosts } from './src/lib/images.js'
+
+const allowedImageHosts = imageHosts(process.env.NEXT_IMAGE_REMOTE_HOSTS)
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   compress: true,
+  poweredByHeader: false,
+  // Dibaca browser untuk memutuskan foto mana yang boleh ditampilkan.
+  env: { NEXT_PUBLIC_IMAGE_HOSTS: allowedImageHosts.join(',') },
   images: {
-    remotePatterns: imageHosts.map((hostname) => ({
+    remotePatterns: allowedImageHosts.map((hostname) => ({
       protocol: 'https',
       hostname,
     })),
     formats: ['image/avif', 'image/webp'],
-    minimumCacheTTL: 60,
+    localPatterns: [],
+    maximumResponseBody: 5_000_000,
+    maximumDiskCacheSize: 500_000_000,
   },
   experimental: {
     optimizePackageImports: ['zod'],
@@ -68,6 +71,14 @@ const nextConfig = {
           {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
+          },
+          {
+            key: 'X-Frame-Options',
+            value: 'DENY',
+          },
+          {
+            key: 'Content-Security-Policy',
+            value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
           },
         ],
       },

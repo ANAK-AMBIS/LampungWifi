@@ -1650,3 +1650,18 @@
         padding: 12px 10px;
     }
 }
+
+.submission-card__photo {
+    width: 100%;
+    max-width: 320px;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: var(--radius-sm, 8px);
+}
+
+/* Email dan nama kiriman pengguna bisa sangat panjang tanpa spasi. */
+.submission-card__copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}

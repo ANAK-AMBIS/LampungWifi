@@ -15,11 +15,13 @@
       "preview_database_id": "local-balamwifi-prod"
     }
   ],
+  // Untuk wrangler dev, isi ENVIRONMENT=development di BE/.dev.vars.
   "vars": {
+    "ENVIRONMENT": "production",
     "NEXT_PUBLIC_GOOGLE_CLIENT_ID": "858279804864-kq43s279u3fdui3romc2icossutq0q54.apps.googleusercontent.com",
     "NEXT_PUBLIC_SITE_URL": "https://balamwifi.my.id",
     "SPEEDTEST_MAX_DISTANCE_M": "150",
-    "CORS_ORIGIN": "https://balamwifi.my.id,https://www.balamwifi.my.id,http://localhost:3000",
+    "CORS_ORIGIN": "https://balamwifi.my.id,https://www.balamwifi.my.id",
     "DB_SCHEMA_SYNC": "true"
   },
   "observability": {

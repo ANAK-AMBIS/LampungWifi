@@ -73,6 +73,31 @@ CREATE TABLE IF NOT EXISTS reviews (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS review_title TEXT NOT NULL DEFAULT 'Ulasan pengunjung';
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS image_url TEXT;
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS author_email TEXT;
+
+-- Satu ulasan per anggota per tempat. Ulasan ganda yang lama dipindah ke arsip,
+-- bukan dihapus, dan yang terbaru dipertahankan.
+CREATE TABLE IF NOT EXISTS reviews_archive (
+  review_id INTEGER PRIMARY KEY,
+  review JSONB NOT NULL,
+  archived_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+WITH moved AS (
+  DELETE FROM reviews older
+  USING reviews newer
+  WHERE older.place_id = newer.place_id
+    AND older.author_email = newer.author_email
+    AND older.id < newer.id
+  RETURNING older.*
+)
+INSERT INTO reviews_archive (review_id, review)
+SELECT DISTINCT moved.id, to_jsonb(moved) FROM moved
+ON CONFLICT (review_id) DO NOTHING;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_one_per_member ON reviews(place_id, author_email);
 CREATE INDEX IF NOT EXISTS idx_reviews_place_id ON reviews(place_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_place_created_at ON reviews(place_id, created_at DESC);
 
@@ -124,10 +149,6 @@ SET
   avg_rating = EXCLUDED.avg_rating,
   review_count = EXCLUDED.review_count,
   updated_at = NOW();
-
-ALTER TABLE reviews ADD COLUMN IF NOT EXISTS review_title TEXT NOT NULL DEFAULT 'Ulasan pengunjung';
-ALTER TABLE reviews ADD COLUMN IF NOT EXISTS image_url TEXT;
-ALTER TABLE reviews ADD COLUMN IF NOT EXISTS author_email TEXT;
 
 ALTER TABLE places ADD COLUMN IF NOT EXISTS wifi_ssid TEXT;
 ALTER TABLE places ADD COLUMN IF NOT EXISTS wifi_band TEXT;
@@ -199,3 +220,9 @@ ALTER TABLE speed_tests ADD COLUMN IF NOT EXISTS verified_via TEXT DEFAULT 'clai
 ALTER TABLE speed_tests ADD COLUMN IF NOT EXISTS user_latitude DOUBLE PRECISION;
 ALTER TABLE speed_tests ADD COLUMN IF NOT EXISTS user_longitude DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS idx_speed_tests_claimed_ssid ON speed_tests(claimed_ssid);
+
+-- Session yang sudah logout. Yang disimpan sidik jarinya, bukan tokennya.
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+  fingerprint TEXT PRIMARY KEY,
+  expires_at TIMESTAMPTZ NOT NULL
+);

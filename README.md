@@ -74,8 +74,13 @@ Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restar
 | `CORS_ORIGIN` | Origin yang diizinkan (dipisah koma). Wajib di production. |
 | `DATABASE_URL` | Opsional. Tanpa ini, BE memakai data contoh di memori. |
 | `DB_SCHEMA_SYNC` | Set `false` di production setelah migrasi diterapkan. |
-| `ADMIN_TOKEN` | Melindungi endpoint moderasi. Kosong di development = admin terbuka; kosong di production = admin nonaktif (`503`). |
+| `ADMIN_TOKEN` | Melindungi endpoint moderasi. Kosong = admin nonaktif (`503`). Nilai contoh ditolak di production. |
 | `SESSION_SECRET` | Kunci tanda tangan cookie session. Wajib di production (minimal 32 karakter acak). Kosong = kunci acak, semua login hilang setiap restart. |
+| `INTERNAL_API_KEY` | Kunci acak antara server FE dan BE, nilainya sama di keduanya. **Wajib di production**, supaya batas permintaan dihitung per pengunjung. |
+| `RATE_LIMIT_MAX` | Batas permintaan per pengunjung tiap 15 menit, default `300`. |
+| `TRUST_PROXY_HOPS` | Isi `1` hanya kalau BE berada tepat di belakang reverse proxy. Default `0`. |
+| `DATABASE_CA_FILE` | Alamat file sertifikat CA database, untuk penyedia yang memakai CA sendiri. |
+| `IMAGE_REMOTE_HOSTS` | Host tautan foto yang diterima. Samakan dengan `NEXT_IMAGE_REMOTE_HOSTS`. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Login Google. |
 | `NEXT_PUBLIC_SITE_URL` | Alamat web, dipakai untuk redirect OAuth. |
 | `GOOGLE_PLACES_API_KEY` | Opsional. API key Places API (New) untuk foto Google Maps di halaman detail. Kosong = ikon kategori. |
@@ -87,6 +92,8 @@ Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restar
 | Variable | Keterangan |
 |---|---|
 | `API_SERVER_URL` | Alamat BE yang dipanggil server Next (proxy `/api/*`, SSR, sitemap). |
+| `INTERNAL_API_KEY` | Sama dengan di BE. **Wajib di production.** |
+| `TRUSTED_PROXY_HOPS` | Jumlah reverse proxy di depan FE: `0` kalau pengunjung terhubung langsung, `1` di belakang nginx, Caddy, atau Cloudflare Tunnel. **Wajib di production.** |
 | `NEXT_PUBLIC_API_BASE` | Base path API di browser, default `/api`. |
 | `NEXT_PUBLIC_SITE_URL` | Alamat web untuk metadata dan sitemap. |
 | `NEXT_IMAGE_REMOTE_HOSTS` | Allowlist host gambar `next/image` (dipisah koma). |
@@ -95,7 +102,7 @@ Tanpa `DATABASE_URL`, BE memakai data contoh di memori yang hilang setiap restar
 Autentikasi admin memakai header:
 
 ```http
-Authorization: Bearer change-this-admin-token
+Authorization: Bearer <ADMIN_TOKEN>
 ```
 
 ## Scripts
@@ -111,6 +118,7 @@ Dari root repo:
 | `npm run lint` | ESLint di FE dan BE |
 | `npm run test` | Vitest di FE dan BE |
 | `npm run db:seed` | Seed PostgreSQL |
+| `npm run db:clean-wifi -w BE` | Tampilkan WiFi yang sudah ditolak tapi masih terpasang di tempatnya. Tambahkan `-- --apply` untuk membersihkan. |
 | `npm run google:match -w BE` | Cari Place ID Google Maps untuk kafe (10 dulu; tambahkan `-- --all` untuk semua). Butuh `GOOGLE_PLACES_API_KEY`. |
 | `npm run mobile:build` | Build APK debug Android (Windows) |
 | `npm run mobile:install` | Pasang APK debug ke emulator/HP yang terhubung (Windows) |
@@ -133,9 +141,12 @@ Detail lengkap ada di [Mobile/README.md](Mobile/README.md). Ringkasnya:
 | `GET` | `/api/places` |
 | `GET` | `/api/places/:id` |
 | `POST` | `/api/places` |
+| `GET` | `/api/places/:id/reviews` |
 | `POST` | `/api/reviews` |
 | `GET` | `/api/admin/submissions` |
 | `PATCH` | `/api/admin/submissions/:id` |
+| `GET` | `/api/admin/reviews` |
+| `DELETE` | `/api/admin/reviews/:id` |
 
 ### Filter Places
 
@@ -168,6 +179,10 @@ npm run db:seed
 - `POST /api/places` dan `POST /api/reviews` membutuhkan cookie session, yang didapat setelah login lewat `/api/auth/google`.
 - Endpoint publik tidak mengirim email, hash IP, atau koordinat pengguna. Kolom pribadi baru wajib ditambahkan ke `BE/src/publicView.js`.
 - Jangan deploy moderasi admin tanpa `ADMIN_TOKEN`.
+- Server production tidak mau jalan kalau `INTERNAL_API_KEY` kosong atau rahasianya masih nilai contoh.
+- Sertifikat database selalu diperiksa. Untuk database lokal tanpa TLS di luar `localhost` (mis. service `db` di Docker Compose), tambahkan `?sslmode=disable` di `DATABASE_URL`.
+- Satu anggota hanya punya satu ulasan per tempat. Ulasan ganda yang lama dipindah ke tabel `reviews_archive` saat schema diterapkan.
+- Port 8787 di Docker Compose hanya terbuka untuk komputer itu sendiri. Kalau aplikasi mobile perlu memanggil BE, pasang reverse proxy lalu isi `TRUST_PROXY_HOPS=1`.
 - Set `CORS_ORIGIN` di production. Tanpa ini, production menolak semua browser origin secara default.
 
 ## Deploy

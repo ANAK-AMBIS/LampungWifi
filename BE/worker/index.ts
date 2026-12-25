@@ -1,473 +1,399 @@
 // @ts-nocheck
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { createStore } from "../src/db.js";
-import { publicPlaceDetail, publicPlaceSummary, publicSpeedTests, stripPrivate } from "../src/publicView.js";
-import { readSessionToken, safeEqual } from "../src/session.js";
+import { isPlaceholderSecret, positiveNumber } from "../src/env.js";
+import { PublicError } from "../src/errors.js";
+import { INLINE_IMAGE_HEADERS, decodeInlineImage, linkInlineImage } from "../src/images.js";
+import { adminReviews, adminSubmissions, publicPlaceDetail, publicPlaceSummary, publicReviews, publicSpeedTests, stripPrivate } from "../src/publicView.js";
+import {
+  haversineMeters,
+  moderationSchema,
+  parseBoolean,
+  parseId,
+  parseJson,
+  parseLimit,
+  parseOffset,
+  parseSpeedTest,
+  placeSubmissionSchema,
+  reviewSchema,
+  userUpdateSchema,
+  wifiCredentialSchema,
+  wifiRatingSchema,
+} from "../src/requestSchemas.js";
+import {
+  ADMIN_SESSION_MAX_AGE_SECONDS,
+  createAdminSession,
+  readAdminSession,
+  readSessionToken,
+  safeEqual,
+  sessionExpiry,
+  sessionFingerprint,
+} from "../src/session.js";
 
-// Env type for D1 + vars
 type Env = {
   DB: D1Database;
-  ASSETS: Fetcher;
+  // Hanya "development" yang melonggarkan aturan. Kosong berarti production.
+  ENVIRONMENT?: string;
   ADMIN_TOKEN?: string;
   SESSION_SECRET?: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
-  NEXT_PUBLIC_GOOGLE_CLIENT_ID?: string;
-  NEXT_PUBLIC_SITE_URL?: string;
   CORS_ORIGIN?: string;
   SPEEDTEST_MAX_DISTANCE_M?: string;
 };
 
 const app = new Hono<{ Bindings: Env }>();
 
-// ── helpers copied from src/index.js ─────────────────
-const categoryOptions = [
-  "Cafe / Coffee Shop",
-  "Coworking Space",
-  "Library",
-  "Campus Lounge",
-  "Restaurant",
-  "Rest Area",
-] as const;
-const bandOptions = ["2.4GHz", "5GHz", "6GHz", "auto"] as const;
+const isProduction = (env: Env) => env.ENVIRONMENT !== "development";
 
-const placeSubmissionSchema = z
-  .object({
-    name: z.string().min(3).max(120),
-    category: z.enum(categoryOptions as unknown as [string, ...string[]]),
-    address: z.string().min(6).max(180),
-    district: z.string().min(2).max(80),
-    latitude: z.number().min(-90).max(90).nullable().optional(),
-    longitude: z.number().min(-180).max(180).nullable().optional(),
-    wifiAvailable: z.boolean().default(true),
-    wifiAccessType: z.string().max(80).optional().nullable(),
-    wifiPassword: z.string().max(80).optional().nullable(),
-    wifiSsid: z.string().max(32).optional().nullable(),
-    wifiBand: z.enum(bandOptions as unknown as [string, ...string[]]).optional().nullable(),
-    isHype: z.boolean().optional(),
-    passwordSource: z.string().max(80).optional().nullable(),
-    accessNotes: z.string().max(220).optional().nullable(),
-    wifiSpeedMbps: z.number().min(0).max(1000).nullable().optional(),
-    uploadMbps: z.number().min(0).max(1000).nullable().optional(),
-    pingMs: z.number().int().min(0).max(1000).nullable().optional(),
-    hasPowerOutlets: z.boolean().default(false),
-    open24Hours: z.boolean().default(false),
-    quietZone: z.boolean().default(false),
-    ambienceLabel: z.string().max(40).optional().nullable(),
-    mapContext: z.string().max(180).optional().nullable(),
-    operatingHours: z.string().max(180).optional().nullable(),
-    imageTone: z.string().max(40).optional().nullable(),
-    imageUrl: z.union([z.string().url().max(500), z.string().startsWith("data:image/").max(900_000), z.literal(""), z.null()]).optional(),
-    submitterName: z.string().min(2).max(80),
-    submitterEmail: z.union([z.string().email().max(120), z.literal(""), z.null()]).optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.wifiPassword && !value.passwordSource) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "password_source wajib saat password WiFi diisi", path: ["passwordSource"] });
-    }
-  });
+/** Rahasia dari env. Nilai contoh dianggap belum diisi. */
+function secret(value: string | undefined) {
+  const cleaned = value?.trim();
+  return cleaned && !isPlaceholderSecret(cleaned) ? cleaned : undefined;
+}
 
-const reviewSchema = z.object({
-  placeId: z.number().int().positive(),
-  authorName: z.string().min(2).max(80),
-  authorEmail: z.string().email().max(120),
-  reviewTitle: z.string().min(4).max(100),
-  ratingSpeed: z.number().int().min(1).max(5),
-  ratingComfort: z.number().int().min(1).max(5),
-  imageUrl: z.union([z.string().url().max(500), z.string().startsWith("data:image/").max(900_000), z.literal(""), z.null()]).optional(),
-  comment: z.string().min(12).max(400),
+// Batas per isolate. Untuk batas yang ketat, pakai Rate Limiting Rules di Cloudflare.
+const hits = new Map<string, { count: number; reset: number }>();
+const WINDOW_MS = 15 * 60 * 1000;
+function overLimit(bucket: string, client: string, max: number) {
+  const now = Date.now();
+  if (hits.size > 10_000) {
+    for (const [key, entry] of hits) if (now > entry.reset) hits.delete(key);
+  }
+  const key = `${bucket}:${client}`;
+  const entry = hits.get(key);
+  if (!entry || now > entry.reset) {
+    hits.set(key, { count: 1, reset: now + WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > max;
+}
+
+app.onError((error, c) => {
+  if (error instanceof z.ZodError) {
+    return c.json(
+      { error: "Validation failed", details: error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })) },
+      400,
+    );
+  }
+  if (error instanceof PublicError) return c.json({ error: error.message }, error.status);
+  console.error(error);
+  return c.json({ error: "Internal server error" }, 500);
 });
-const moderationSchema = z.object({ status: z.enum(["approved", "rejected"]) });
-const userUpdateSchema = z.object({ role: z.enum(["admin", "member"]).optional(), isTrusted: z.boolean().optional() }).superRefine((value, ctx) => {
-  if (value.role === "admin" && value.isTrusted === true) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Admin tidak perlu di-flag trusted", path: ["isTrusted"] });
-});
-const wifiCredentialSchema = z.object({ placeId: z.number().int().positive(), ssid: z.string().min(1).max(32), password: z.string().max(80).optional().nullable(), band: z.enum(bandOptions as unknown as [string, ...string[]]).optional().nullable(), passwordSource: z.string().max(80).optional().nullable() }).superRefine((v, ctx) => { if (v.password && !v.passwordSource) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "password_source wajib saat password diisi", path: ["passwordSource"] }); });
-const wifiRatingSchema = z.object({ credentialId: z.number().int().positive(), rating: z.number().int().min(1).max(5), comment: z.string().min(12).max(400).optional().nullable() });
-const speedTestSchema = z.object({ downloadMbps: z.number().min(0).max(1000), uploadMbps: z.number().min(0).max(1000).nullable().optional(), pingMs: z.number().int().min(0).max(1000).nullable().optional(), jitterMs: z.number().min(0).max(1000).nullable().optional(), loadedLatencyMs: z.number().int().min(0).max(1000).nullable().optional(), packetLoss: z.number().min(0).max(1).nullable().optional(), durationMs: z.number().int().min(100).max(120000).nullable().optional(), rawSummary: z.any().nullable().optional(), claimedSsid: z.string().min(1).max(32), userLatitude: z.number().min(-90).max(90), userLongitude: z.number().min(-180).max(180), accuracyM: z.number().min(0).max(10000).nullable().optional(), verifyToken: z.string().max(500).nullable().optional() });
 
-function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number) {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const R = 6371000;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLng/2)**2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-}
-function parseBoolean(value: unknown, defaultValue=false) {
-  if (value===undefined) return defaultValue;
-  if (typeof value==="boolean") return value;
-  return String(value).toLowerCase()==="true";
-}
-function cleanNullableString(value: unknown) {
-  if (typeof value !== "string") return value ?? null;
-  const cleaned = String(value).trim().replace(/\s+/g, " ");
-  return cleaned.length ? cleaned : null;
-}
-function parseJson(schema: z.ZodSchema, body: Record<string, unknown>) {
-  return schema.parse({ ...body, wifiPassword: cleanNullableString(body.wifiPassword), wifiSsid: cleanNullableString(body.wifiSsid), wifiBand: cleanNullableString(body.wifiBand), passwordSource: cleanNullableString(body.passwordSource), wifiAccessType: cleanNullableString(body.wifiAccessType), accessNotes: cleanNullableString(body.accessNotes), ambienceLabel: cleanNullableString(body.ambienceLabel), mapContext: cleanNullableString(body.mapContext), operatingHours: cleanNullableString(body.operatingHours), imageTone: cleanNullableString(body.imageTone), imageUrl: cleanNullableString(body.imageUrl), submitterEmail: cleanNullableString(body.submitterEmail), ssid: cleanNullableString(body.ssid), password: cleanNullableString(body.password), band: cleanNullableString(body.band), comment: cleanNullableString(body.comment) });
-}
-function parseLimit(value: unknown, defaultValue=100) {
-  if (value===undefined) return defaultValue;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return defaultValue;
-  return Math.min(Math.max(Math.trunc(parsed),1),100);
-}
-function parseOffset(value: unknown, defaultValue=0) {
-  if (value===undefined) return defaultValue;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed<0) return defaultValue;
-  return Math.trunc(parsed);
-}
-
-// ── session helpers ──
-// Tanpa SESSION_SECRET semua session ditolak, supaya tidak bisa dipalsukan.
-function readSession(env: Env, cookieHeader: string | undefined) {
-  const token = cookieHeader?.match(/(?:^|;\s*)session=([^;]+)/)?.[1];
-  return readSessionToken(env.SESSION_SECRET?.trim(), token);
-}
-
-// ── middleware ──
 app.use(secureHeaders());
 app.use(async (c, next) => {
-  // CORS
-  const env = c.env;
   const origin = c.req.header("origin") ?? "";
-  const corsOrigin = env.CORS_ORIGIN ?? process.env.CORS_ORIGIN ?? "";
-  const allowed = corsOrigin ? corsOrigin.split(",").map(s=>s.trim()).filter(Boolean) : [];
-  const isProduction = env.NEXT_PUBLIC_SITE_URL?.includes("balamwifi.my.id") || process.env.NODE_ENV === "production";
-  if (origin && allowed.length && !allowed.includes(origin) && isProduction) {
-    return c.json({ error: "CORS origin not allowed" }, 403);
-  }
-  // cors header
-  if (origin && (allowed.includes(origin) || !isProduction)) {
+  const allowed = (c.env.CORS_ORIGIN ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const trusted = !isProduction(c.env) || allowed.includes(origin);
+  if (origin && !trusted) return c.json({ error: "CORS origin not allowed" }, 403);
+  if (origin) {
     c.header("Access-Control-Allow-Origin", origin);
     c.header("Access-Control-Allow-Credentials", "true");
+    c.header("Vary", "Origin");
   }
   if (c.req.method === "OPTIONS") {
-    c.header("Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
-    c.header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With");
+    c.header("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS");
+    c.header("Access-Control-Allow-Headers", "Content-Type,Authorization");
     return c.body(null, 204);
   }
+
+  // cf-connecting-ip ditulis Cloudflare. X-Forwarded-For bisa diisi siapa saja.
+  const client = c.req.header("cf-connecting-ip") ?? "unknown";
+  const isWrite = c.req.method !== "GET" && c.req.method !== "HEAD";
+  const isLogout = c.req.path === "/api/auth/logout";
+  if (!isLogout && overLimit("all", client, 300)) return c.json({ error: "Too many requests" }, 429);
+  if (isWrite && !isLogout && overLimit("write", client, 20)) return c.json({ error: "Too many submissions" }, 429);
+
+  // CSRF: penulisan dari browser yang sudah login wajib membawa Origin.
+  const hasSessionCookie = Boolean(getCookie(c, "session") || getCookie(c, "admin_session"));
+  if (isWrite && isProduction(c.env) && !origin && hasSessionCookie) {
+    return c.json({ error: "CSRF check failed" }, 403);
+  }
+
   // Respons bisa berbeda per pengguna, jadi tidak boleh disimpan cache bersama.
   c.header("Cache-Control", "private, no-store");
   await next();
 });
+app.use(bodyLimit({ maxSize: 512 * 1024, onError: (c) => c.json({ error: "Kiriman terlalu besar" }, 413) }));
 
-// simple in-memory rate limit (per isolate, ok for D1 local)
-const rateMap = new Map<string, { count: number; reset: number }>();
-function rateLimit(max: number, windowMs: number) {
-  return async (c: { req: { header: (k:string)=>string|undefined } }, next: () => Promise<void>) => {
-    const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for") ?? "anon";
-    const key = `${ip}:${c.req.header("x-forwarded-for") ?? ""}`;
-    const now = Date.now();
-    const entry = rateMap.get(key);
-    if (!entry || now > entry.reset) {
-      rateMap.set(key, { count: 1, reset: now + windowMs });
-    } else {
-      entry.count++;
-      if (entry.count > max) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Too many requests" }, 429);
-    }
-    await next();
+app.use(async (c, next) => {
+  if (!c.env.DB) return c.json({ error: "Database belum dihubungkan" }, 503);
+  const store = await createStore(c.env);
+  c.set("store", store);
+
+  const active = async (token, read) => {
+    const session = token ? read(token) : null;
+    return session && !(await store.isSessionRevoked(sessionFingerprint(token))) ? session : null;
   };
+  const adminToken = secret(c.env.ADMIN_TOKEN);
+  const sessionSecret = secret(c.env.SESSION_SECRET);
+  c.set("session", await active(getCookie(c, "session"), (token) => readSessionToken(sessionSecret, token)));
+
+  const authorization = c.req.header("authorization") ?? "";
+  const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (bearer && adminToken && !safeEqual(bearer, adminToken) && tooManyAdminAttempts(c)) {
+    return c.json({ error: "Terlalu banyak percobaan token admin, coba lagi nanti" }, 429);
+  }
+  c.set(
+    "isAdmin",
+    Boolean(adminToken) &&
+      ((Boolean(bearer) && safeEqual(bearer, adminToken)) ||
+        Boolean(await active(getCookie(c, "admin_session"), (token) => readAdminSession(sessionSecret, adminToken, token)))),
+  );
+  await next();
+});
+
+function tooManyAdminAttempts(c) {
+  const client = c.req.header("cf-connecting-ip") ?? "unknown";
+  return overLimit("admin", client, 10) || overLimit("admin", "all", 200);
 }
 
-// store helper per request
-async function getStore(c: { env: Env }) {
-  // cast to any because createStore expects env with DB
-  const store = await createStore(c.env as unknown as Record<string, unknown>);
-  return store;
-}
-function getIsAuthenticated(c: { req: { header: (k:string)=>string|undefined }, env: Env }) {
-  const cookie = c.req.header("cookie") ?? "";
-  const sess = readSession(c.env, cookie);
-  return Boolean(sess);
+/** Id dari URL, atau 404 untuk bentuk yang tidak wajar. */
+function idParam(c, name = "id") {
+  const id = parseId(c.req.param(name));
+  if (id === null) throw new PublicError(404, "Not found");
+  return id;
 }
 
-function hasAdminToken(c: { env: Env; req: { header: (k:string)=>string|undefined } }) {
-  const adminToken = c.env.ADMIN_TOKEN?.trim() || process.env.ADMIN_TOKEN?.trim();
-  if (!adminToken) return false;
-  const authHeader = c.req.header("authorization") ?? "";
-  const headerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  return safeEqual(getCookie(c, "admin_session") || headerToken, adminToken);
+async function jsonBody(c) {
+  const body = await c.req.json().catch(() => {
+    throw new PublicError(400, "JSON tidak valid");
+  });
+  return body && typeof body === "object" ? body : {};
 }
+
+function requireUser(c) {
+  const session = c.get("session");
+  if (!session) throw new PublicError(401, "Login required");
+  return session;
+}
+
 // Tempat yang belum disetujui hanya boleh dilihat admin.
-async function findVisiblePlace(c, store, placeId: number) {
-  const place = await store.getPlaceById(placeId, { isAuthenticated: getIsAuthenticated(c) });
-  if (!place) return null;
-  return place.status === "approved" || hasAdminToken(c) ? place : null;
+async function visiblePlace(c) {
+  const place = await c.get("store").getPlaceById(idParam(c), { isAuthenticated: Boolean(c.get("session")) });
+  if (!place || (place.status !== "approved" && !c.get("isAdmin"))) throw new PublicError(404, "Place not found");
+  return place;
 }
 
-// ── routes ──
-app.get("/api/health", async (c) => {
-  const store = await getStore(c);
-  return c.json({ status: "ok", mode: store.mode, timestamp: new Date().toISOString() });
+app.get("/api/health", (c) =>
+  c.json({ status: "ok", mode: c.get("store").mode, timestamp: new Date().toISOString() }));
+
+// ── auth ──
+app.get("/api/auth/me", (c) => {
+  const user = c.get("session");
+  if (!user) return c.json({ user: null });
+  return c.json({ user: { name: user.name, email: user.email, picture: user.picture, role: user.role ?? "member", isTrusted: Boolean(user.isTrusted) } });
 });
 
-// auth
-app.get("/api/auth/me", (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ user: null });
-  return c.json({ user: { name: sess.name, email: sess.email, picture: sess.picture, role: sess.role ?? "member", isTrusted: Boolean(sess.isTrusted) } });
-});
-app.post("/api/auth/logout", (c) => {
-  deleteCookie(c, "session", { path: "/" });
+async function endSession(c, cookieName, session) {
+  const token = getCookie(c, cookieName);
+  if (token && session) await c.get("store").revokeSession(sessionFingerprint(token), sessionExpiry(session));
+  deleteCookie(c, cookieName, { path: "/" });
   return c.json({ ok: true });
-});
+}
+app.post("/api/auth/logout", (c) => endSession(c, "session", c.get("session")));
+app.post("/api/admin/logout", (c) =>
+  endSession(c, "admin_session", readAdminSession(secret(c.env.SESSION_SECRET), secret(c.env.ADMIN_TOKEN), getCookie(c, "admin_session"))));
+
 app.post("/api/admin/login", async (c) => {
-  const env = c.env;
-  const adminToken = env.ADMIN_TOKEN?.trim() ?? process.env.ADMIN_TOKEN?.trim() ?? "";
+  const adminToken = secret(c.env.ADMIN_TOKEN);
   if (!adminToken) return c.json({ error: "Admin access is not configured" }, 503);
-  const body = await c.req.json().catch(()=> ({})) as { token?: string };
-  if (!body.token || !safeEqual(body.token, adminToken)) return c.json({ error: "Invalid admin token" }, 401);
-  const isProd = env.NEXT_PUBLIC_SITE_URL?.includes("balamwifi.my.id");
-  setCookie(c, "admin_session", body.token, { httpOnly: true, secure: Boolean(isProd), sameSite: "Lax", maxAge: 24*60*60, path: "/" });
+  const { token } = await jsonBody(c);
+  if (!token || !safeEqual(token, adminToken)) {
+    if (tooManyAdminAttempts(c)) return c.json({ error: "Terlalu banyak percobaan token admin, coba lagi nanti" }, 429);
+    return c.json({ error: "Invalid admin token" }, 401);
+  }
+  setCookie(c, "admin_session", createAdminSession(secret(c.env.SESSION_SECRET), adminToken), {
+    httpOnly: true,
+    secure: isProduction(c.env),
+    sameSite: "Lax",
+    maxAge: ADMIN_SESSION_MAX_AGE_SECONDS,
+    path: "/",
+  });
   return c.json({ message: "Admin session created" });
 });
 
+// ── tempat ──
 app.get("/api/places", async (c) => {
-  const url = new URL(c.req.url);
-  const filters = {
-    q: url.searchParams.get("q") ?? undefined,
-    category: url.searchParams.get("category") ?? undefined,
-    accessType: url.searchParams.get("accessType") ?? undefined,
-    speed: url.searchParams.get("speed") ?? undefined,
-    outlets: parseBoolean(url.searchParams.get("outlets") ?? undefined),
-    open24: parseBoolean(url.searchParams.get("open24") ?? undefined),
-    wifiAvailable: parseBoolean(url.searchParams.get("wifi") ?? "true", true),
-    status: hasAdminToken(c) ? (url.searchParams.get("status") ?? undefined) : "approved",
-    limit: parseLimit(url.searchParams.get("limit") ?? undefined),
-    offset: parseOffset(url.searchParams.get("offset") ?? undefined),
-  };
-  const store = await getStore(c);
-  const result = await store.listPlaces(filters);
-  return c.json({ data: result.places.map((place) => publicPlaceSummary(place, { isAuthenticated: getIsAuthenticated(c) })), meta: { source: store.mode, count: result.places.length, total: result.total } });
+  const query = c.req.query();
+  const store = c.get("store");
+  const result = await store.listPlaces({
+    q: query.q,
+    category: query.category,
+    accessType: query.accessType,
+    speed: query.speed,
+    outlets: parseBoolean(query.outlets),
+    open24: parseBoolean(query.open24),
+    wifiAvailable: parseBoolean(query.wifi, true),
+    status: c.get("isAdmin") ? query.status : "approved",
+    limit: parseLimit(query.limit),
+    offset: parseOffset(query.offset),
+  });
+  const isAuthenticated = Boolean(c.get("session"));
+  return c.json({
+    data: result.places.map((place) => publicPlaceSummary(place, { isAuthenticated })),
+    meta: { source: store.mode, count: result.places.length, total: result.total },
+  });
+});
+
+app.post("/api/places", async (c) => {
+  const user = requireUser(c);
+  const parsed = parseJson(placeSubmissionSchema, { ...(await jsonBody(c)), submitterName: user.name, submitterEmail: user.email });
+  const submission = await c.get("store").createPlaceSubmission(parsed);
+  return c.json({ data: publicPlaceSummary(submission, { isAuthenticated: true }), message: "Spot submitted for moderation" }, 201);
 });
 
 app.get("/api/places/:id", async (c) => {
-  const id = Number(c.req.param("id"));
-  const isAuth = getIsAuthenticated(c);
-  const store = await getStore(c);
-  const place = await findVisiblePlace(c, store, id);
-  if (!place) return c.json({ error: "Place not found" }, 404);
-  return c.json({ data: publicPlaceDetail(place, { isAuthenticated: isAuth }), meta: { source: store.mode } });
+  const place = await visiblePlace(c);
+  return c.json({ data: publicPlaceDetail(place, { isAuthenticated: Boolean(c.get("session")) }), meta: { source: c.get("store").mode } });
 });
 
+function sendInlineImage(c, record) {
+  const visible = record && (record.status === "approved" || c.get("isAdmin"));
+  const image = visible ? decodeInlineImage(record.image_url) : null;
+  if (!image) return c.json({ error: "Image not found" }, 404);
+  return c.body(image.bytes, 200, { ...INLINE_IMAGE_HEADERS, "Content-Type": image.type });
+}
+app.get("/api/places/:id/image", async (c) => sendInlineImage(c, await c.get("store").getPlaceImage(idParam(c))));
+app.get("/api/reviews/:id/image", async (c) => sendInlineImage(c, await c.get("store").getReviewImage(idParam(c))));
+
+app.get("/api/places/:id/reviews", async (c) => {
+  const place = await visiblePlace(c);
+  const store = c.get("store");
+  const result = await store.listReviews(place.id, { limit: parseLimit(c.req.query("limit"), 20), offset: parseOffset(c.req.query("offset")) });
+  return c.json({ data: publicReviews(result.data), meta: { source: store.mode, total: result.total } });
+});
+
+app.post("/api/reviews", async (c) => {
+  const user = requireUser(c);
+  const parsed = reviewSchema.parse({ ...(await jsonBody(c)), authorName: user.name, authorEmail: user.email });
+  const { review, updated } = await c.get("store").saveReview(parsed);
+  return c.json({ data: publicReviews([review])[0], message: updated ? "Review updated" : "Review published" }, updated ? 200 : 201);
+});
+
+// ── WiFi ──
 app.get("/api/places/:id/wifi", async (c) => {
-  const placeId = Number(c.req.param("id"));
-  const store = await getStore(c);
-  const isAuth = getIsAuthenticated(c);
-  // verify place exists
-  const place = await findVisiblePlace(c, store, placeId);
-  if (!place) return c.json({ error: "Place not found" }, 404);
-  const url = new URL(c.req.url);
-  const result = await store.listWifiCredentials(placeId, { isAuthenticated: isAuth, limit: parseLimit(url.searchParams.get("limit") ?? undefined, 50), offset: parseOffset(url.searchParams.get("offset") ?? undefined, 0) });
+  const place = await visiblePlace(c);
+  const store = c.get("store");
+  const result = await store.listWifiCredentials(place.id, {
+    isAuthenticated: Boolean(c.get("session")),
+    limit: parseLimit(c.req.query("limit"), 50),
+    offset: parseOffset(c.req.query("offset")),
+  });
   return c.json({ data: stripPrivate(result.data), meta: { source: store.mode, total: result.total } });
 });
 
 app.post("/api/places/:id/wifi", async (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ error: "Login required" }, 401);
-  const placeId = Number(c.req.param("id"));
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  let parsed: { ssid: string; password: string | null; band: string | null; passwordSource: string | null };
-  try { parsed = parseJson(wifiCredentialSchema, { ...body, placeId }) as unknown as typeof parsed; } catch (e) { if (e instanceof z.ZodError) return c.json({ error: "Validation failed", details: e.issues }, 400); throw e; }
-  const store = await getStore(c);
-  try {
-    const cred = await store.createWifiCredential({ placeId, ssid: parsed.ssid, password: parsed.password, band: parsed.band, passwordSource: parsed.passwordSource, submittedByName: sess.name, submittedByEmail: sess.email });
-    return c.json({ data: stripPrivate(cred), message: "WiFi submitted for moderation" }, 201);
-  } catch (e) { const msg = (e as Error).message; return c.json({ error: msg }, 400); }
+  const user = requireUser(c);
+  const placeId = idParam(c);
+  const parsed = parseJson(wifiCredentialSchema, { ...(await jsonBody(c)), placeId });
+  const cred = await c.get("store").createWifiCredential({ ...parsed, submittedByName: user.name, submittedByEmail: user.email });
+  return c.json({ data: stripPrivate(cred), message: "WiFi submitted for moderation" }, 201);
 });
 
 app.post("/api/wifi/:credId/ratings", async (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ error: "Login required" }, 401);
-  const credId = Number(c.req.param("credId"));
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  let parsed: { credentialId: number; rating: number; comment?: string | null };
-  try { parsed = parseJson(wifiRatingSchema, { ...body, credentialId: credId }) as unknown as typeof parsed; } catch (e) { if (e instanceof z.ZodError) return c.json({ error: "Validation failed", details: e.issues }, 400); throw e; }
-  const store = await getStore(c);
-  try {
-    const rating = await store.rateWifiCredential(parsed.credentialId, { raterName: sess.name, raterEmail: sess.email, rating: parsed.rating, comment: parsed.comment });
-    return c.json({ data: stripPrivate(rating), message: "Rating published" }, 201);
-  } catch (e) {
-    const msg = (e as Error).message;
-    if (msg.includes("sudah memberi rating")) return c.json({ error: msg }, 409);
-    return c.json({ error: msg }, 400);
-  }
+  const user = requireUser(c);
+  const parsed = parseJson(wifiRatingSchema, { ...(await jsonBody(c)), credentialId: idParam(c, "credId") });
+  const rating = await c.get("store").rateWifiCredential(parsed.credentialId, { raterName: user.name, raterEmail: user.email, rating: parsed.rating, comment: parsed.comment });
+  return c.json({ data: stripPrivate(rating), message: "Rating published" }, 201);
 });
 
+// ── speedtest ──
 app.get("/api/places/:id/speedtest", async (c) => {
-  const placeId = Number(c.req.param("id"));
-  if (!Number.isFinite(placeId) || placeId <= 0) return c.json({ error: "Invalid place id" }, 400);
-  const store = await getStore(c);
-  const isAuth = getIsAuthenticated(c);
-  const place = await findVisiblePlace(c, store, placeId);
-  if (!place) return c.json({ error: "Place not found" }, 404);
-  const url = new URL(c.req.url);
-  const result = await store.listSpeedTests(placeId, { limit: parseLimit(url.searchParams.get("limit") ?? undefined, 20), offset: parseOffset(url.searchParams.get("offset") ?? undefined, 0) });
-  return c.json({ data: publicSpeedTests(result.data, { isHype: Boolean(place.is_hype), isAuthenticated: isAuth }), meta: { source: store.mode, total: result.total, stats: result.stats } });
+  const place = await visiblePlace(c);
+  const store = c.get("store");
+  const result = await store.listSpeedTests(place.id, { limit: parseLimit(c.req.query("limit"), 20), offset: parseOffset(c.req.query("offset")) });
+  return c.json({
+    data: publicSpeedTests(result.data, { isHype: Boolean(place.is_hype), isAuthenticated: Boolean(c.get("session")) }),
+    meta: { source: store.mode, total: result.total, stats: result.stats },
+  });
 });
 
 app.post("/api/places/:id/speedtest", async (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ error: "Login required" }, 401);
-  const placeId = Number(c.req.param("id"));
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  let parsed: z.infer<typeof speedTestSchema>;
-  try {
-    parsed = speedTestSchema.parse({ downloadMbps: body.downloadMbps ?? body.download_mbps, uploadMbps: body.uploadMbps ?? body.upload_mbps, pingMs: body.pingMs ?? body.ping_ms, jitterMs: body.jitterMs ?? body.jitter_ms, loadedLatencyMs: body.loadedLatencyMs ?? body.loaded_latency_ms, packetLoss: body.packetLoss ?? body.packet_loss, durationMs: body.durationMs ?? body.duration_ms, rawSummary: body.rawSummary ?? body.raw_summary ?? null, claimedSsid: body.claimedSsid ?? body.claimed_ssid, userLatitude: body.userLatitude ?? body.user_latitude, userLongitude: body.userLongitude ?? body.user_longitude, accuracyM: body.accuracyM ?? body.accuracy_m, verifyToken: body.verifyToken ?? body.verify_token ?? null });
-  } catch (e) { if (e instanceof z.ZodError) return c.json({ error: "Validation failed", details: e.issues }, 400); throw e; }
-  const store = await getStore(c);
-  const placeForCheck = await store.getPlaceById(placeId, { isAuthenticated: true });
-  if (!placeForCheck) return c.json({ error: "Place not found" }, 404);
-  if (placeForCheck.latitude == null || placeForCheck.longitude == null) return c.json({ error: "Koordinat tempat belum diatur — speedtest diblok. Hubungi admin." }, 403);
-  // SSID check
-  let approvedSsids: string[] = [];
-  try {
-    const creds = await store.listWifiCredentials(placeId, { isAuthenticated: true, limit: 100 });
-    approvedSsids = (creds?.data ?? []).map((cc: { ssid: string }) => cc.ssid).filter(Boolean);
-    if (!approvedSsids.length && placeForCheck.wifi_ssid) approvedSsids = [placeForCheck.wifi_ssid];
-  } catch { if (placeForCheck.wifi_ssid) approvedSsids = [placeForCheck.wifi_ssid]; }
-  if (!approvedSsids.length) return c.json({ error: "Tempat ini belum punya SSID terverifikasi — speedtest diblok. Admin perlu approve SSID dulu." }, 403);
-  if (!parsed.claimedSsid || !approvedSsids.includes(parsed.claimedSsid)) return c.json({ error: `SSID tidak terdaftar untuk lokasi ini. Pilih salah satu: ${approvedSsids.join(", ")}` }, 403);
-  const maxDist = Number(c.env.SPEEDTEST_MAX_DISTANCE_M ?? process.env.SPEEDTEST_MAX_DISTANCE_M ?? 150);
-  const distM = haversineMeters(Number(placeForCheck.latitude), Number(placeForCheck.longitude), Number(parsed.userLatitude), Number(parsed.userLongitude));
-  if (!Number.isFinite(distM)) return c.json({ error: "Koordinat user tidak valid" }, 400);
-  if (distM > maxDist) return c.json({ error: `Di luar jangkauan (${Math.round(distM)}m > ${maxDist}m). Mendekat ke lokasi untuk speedtest.`, distance: Math.round(distM), maxDistance: maxDist }, 403);
-  const ipRaw = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for") ?? "";
-  const ipHash = ipRaw ? crypto.createHash("sha256").update(String(ipRaw)).digest("hex").slice(0,16) : null;
-  try {
-    const record = await store.createSpeedTest({ placeId, downloadMbps: parsed.downloadMbps, uploadMbps: parsed.uploadMbps, pingMs: parsed.pingMs, jitterMs: parsed.jitterMs, loadedLatencyMs: parsed.loadedLatencyMs, packetLoss: parsed.packetLoss, durationMs: parsed.durationMs, rawSummary: parsed.rawSummary, testedByName: sess.name, testedByEmail: sess.email, claimedSsid: parsed.claimedSsid, userLatitude: parsed.userLatitude, userLongitude: parsed.userLongitude, accuracyM: parsed.accuracyM ?? null, distanceM: Math.round(distM) }, { testerName: sess.name, testerEmail: sess.email, ipHash });
-    return c.json({ data: stripPrivate(record), message: "Speedtest tercatat" }, 201);
-  } catch (e) {
-    const msg = (e as Error).message;
-    if (msg.includes("Batas 3 tes")) return c.json({ error: msg }, 429);
-    return c.json({ error: msg }, 400);
+  const user = requireUser(c);
+  const placeId = idParam(c);
+  const parsed = parseSpeedTest(await jsonBody(c));
+  const store = c.get("store");
+  const place = await store.getPlaceById(placeId, { isAuthenticated: true });
+  if (place?.status !== "approved") return c.json({ error: "Place not found" }, 404);
+  if (place.latitude == null || place.longitude == null) return c.json({ error: "Koordinat tempat belum diatur, speedtest diblok. Hubungi admin." }, 403);
+
+  const creds = await store.listWifiCredentials(placeId, { isAuthenticated: true, limit: 100 });
+  let ssids = creds.data.map((cred) => cred.ssid).filter(Boolean);
+  if (!ssids.length && place.wifi_ssid) ssids = [place.wifi_ssid];
+  if (!ssids.length) return c.json({ error: "Tempat ini belum punya SSID terverifikasi, speedtest diblok. Admin perlu approve SSID dulu." }, 403);
+  if (!ssids.includes(parsed.claimedSsid)) return c.json({ error: `SSID tidak terdaftar untuk lokasi ini. Pilih salah satu: ${ssids.join(", ")}` }, 403);
+
+  const maxDistance = positiveNumber(c.env.SPEEDTEST_MAX_DISTANCE_M, 150);
+  if (parsed.accuracyM != null && parsed.accuracyM > maxDistance) {
+    return c.json({ error: `Lokasi kurang akurat (±${Math.round(parsed.accuracyM)}m). Aktifkan GPS atau pindah ke dekat jendela, lalu coba lagi.` }, 403);
   }
-});
-
-app.post("/api/places", async (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ error: "Login required" }, 401);
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  let parsed;
-  try { parsed = parseJson(placeSubmissionSchema, { ...body, submitterName: sess.name, submitterEmail: sess.email }); } catch (e) { if (e instanceof z.ZodError) return c.json({ error: "Validation failed", details: e.issues }, 400); throw e; }
-  const store = await getStore(c);
-  try {
-    const sub = await store.createPlaceSubmission(parsed);
-    return c.json({ data: stripPrivate(sub), message: "Spot submitted for moderation" }, 201);
-  } catch (e) { return c.json({ error: (e as Error).message }, 400); }
-});
-
-app.post("/api/reviews", async (c) => {
-  const sess = readSession(c.env, c.req.header("cookie") ?? "");
-  if (!sess) return c.json({ error: "Login required" }, 401);
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  let parsed;
-  try { parsed = reviewSchema.parse({ ...body, authorName: sess.name, authorEmail: sess.email }); } catch (e) { if (e instanceof z.ZodError) return c.json({ error: "Validation failed", details: e.issues }, 400); throw e; }
-  const store = await getStore(c);
-  try {
-    const rev = await store.createReview(parsed);
-    return c.json({ data: stripPrivate(rev), message: "Review published" }, 201);
-  } catch (e) { return c.json({ error: (e as Error).message }, 400); }
-});
-
-// admin helpers
-function requireAdmin(c: { env: Env; req: { header: (k:string)=>string|undefined } }, next: () => Promise<void>) {
-  const adminToken = c.env.ADMIN_TOKEN?.trim() ?? process.env.ADMIN_TOKEN?.trim() ?? "";
-  const isProd = c.env.NEXT_PUBLIC_SITE_URL?.includes("balamwifi.my.id") || process.env.NODE_ENV === "production";
-  if (!adminToken) {
-    if (isProd) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Admin access is not configured" }, 503);
-    return next();
+  const distance = Math.round(haversineMeters(Number(place.latitude), Number(place.longitude), parsed.userLatitude, parsed.userLongitude));
+  if (!(distance <= maxDistance)) {
+    return c.json({ error: `Di luar jangkauan (${distance}m > ${maxDistance}m). Mendekat ke lokasi untuk speedtest.`, distance, maxDistance }, 403);
   }
-  if (!hasAdminToken(c)) return (c as unknown as { json: (o:unknown,s:number)=>Response }).json({ error: "Unauthorized" }, 401);
-  return next();
-}
+
+  const ip = c.req.header("cf-connecting-ip");
+  const ipHash = ip ? crypto.createHash("sha256").update(ip).digest("hex").slice(0, 16) : null;
+  const tester = { testerName: user.name, testerEmail: user.email, ipHash };
+  const record = await store.createSpeedTest({ ...parsed, placeId, testedByName: user.name, testedByEmail: user.email, distanceM: distance }, tester);
+  return c.json({ data: stripPrivate(record), message: "Speedtest tercatat" }, 201);
+});
+
+// ── admin ──
+app.use("/api/admin/*", async (c, next) => {
+  if (!secret(c.env.ADMIN_TOKEN)) return c.json({ error: "Admin access is not configured" }, 503);
+  if (!c.get("isAdmin")) return c.json({ error: "Unauthorized" }, 401);
+  await next();
+});
 
 app.get("/api/admin/submissions", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const store = await getStore(c);
-  const data = await store.listAdminSubmissions();
-  return c.json({ data, meta: { source: store.mode } });
-});
-app.get("/api/admin/wifi", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const store = await getStore(c);
-  const data = await store.listAdminWifiCredentials();
-  return c.json({ data, meta: { source: store.mode } });
-});
-app.patch("/api/admin/wifi/:id", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  const parsed = moderationSchema.safeParse(body);
-  if (!parsed.success) return c.json({ error: "Validation failed", details: parsed.error.issues }, 400);
-  const store = await getStore(c);
-  const updated = await store.updateWifiCredentialStatus(Number(c.req.param("id")), parsed.data.status);
-  if (!updated) return c.json({ error: "Credential not found" }, 404);
-  return c.json({ data: updated, message: `WiFi ${parsed.data.status}` });
+  const store = c.get("store");
+  return c.json({ data: adminSubmissions(await store.listAdminSubmissions()), meta: { source: store.mode } });
 });
 app.patch("/api/admin/submissions/:id", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  const parsed = moderationSchema.safeParse(body);
-  if (!parsed.success) return c.json({ error: "Validation failed", details: parsed.error.issues }, 400);
-  const store = await getStore(c);
-  const updated = await store.updateSubmissionStatus(Number(c.req.param("id")), parsed.data.status);
+  const { status } = moderationSchema.parse(await jsonBody(c));
+  const updated = await c.get("store").updateSubmissionStatus(idParam(c), status);
   if (!updated) return c.json({ error: "Submission not found" }, 404);
-  return c.json({ data: updated, message: `Submission ${parsed.data.status}` });
+  return c.json({ data: linkInlineImage(updated, "/api/places"), message: `Submission ${status}` });
+});
+app.get("/api/admin/wifi", async (c) => {
+  const store = c.get("store");
+  return c.json({ data: await store.listAdminWifiCredentials(), meta: { source: store.mode } });
+});
+app.patch("/api/admin/wifi/:id", async (c) => {
+  const { status } = moderationSchema.parse(await jsonBody(c));
+  const updated = await c.get("store").updateWifiCredentialStatus(idParam(c), status);
+  if (!updated) return c.json({ error: "Credential not found" }, 404);
+  return c.json({ data: updated, message: `WiFi ${status}` });
+});
+app.get("/api/admin/reviews", async (c) => {
+  const store = c.get("store");
+  const result = await store.listAdminReviews({ limit: parseLimit(c.req.query("limit"), 50), offset: parseOffset(c.req.query("offset")) });
+  return c.json({ data: adminReviews(result.data), meta: { source: store.mode, total: result.total } });
+});
+app.delete("/api/admin/reviews/:id", async (c) => {
+  const id = idParam(c);
+  const placeId = await c.get("store").deleteReview(id);
+  if (!placeId) return c.json({ error: "Review not found" }, 404);
+  return c.json({ data: { id, place_id: placeId }, message: "Review deleted" });
 });
 app.get("/api/admin/users", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const store = await getStore(c);
-  const data = await store.listUsers();
-  return c.json({ data, meta: { source: store.mode } });
+  const store = c.get("store");
+  return c.json({ data: await store.listUsers(), meta: { source: store.mode } });
 });
 app.patch("/api/admin/users/:id", async (c) => {
-  const adminCheck = await new Promise<Response|void>((resolve)=>{
-    const r = requireAdmin(c as unknown as { env: Env; req: { header:(k:string)=>string|undefined } }, async()=> resolve());
-    if (r instanceof Response) resolve(r);
-  });
-  if (adminCheck instanceof Response) return adminCheck;
-  const body = await c.req.json().catch(()=> ({})) as Record<string, unknown>;
-  const parsed = userUpdateSchema.safeParse(body);
-  if (!parsed.success) return c.json({ error: "Validation failed", details: parsed.error.issues }, 400);
-  const store = await getStore(c);
-  const updated = await store.updateUser(Number(c.req.param("id")), { role: parsed.data.role, isTrusted: parsed.data.isTrusted });
+  const parsed = userUpdateSchema.parse(await jsonBody(c));
+  const updated = await c.get("store").updateUser(idParam(c), parsed);
   if (!updated) return c.json({ error: "User not found" }, 404);
   return c.json({ data: updated, message: "User updated" });
 });
 
-// catch-all for Next assets fallback (when used as monolithic with OpenNext, assets handled by OpenNext)
-// For standalone API worker, return 404 for non-api
 app.all("*", (c) => c.json({ error: "Not found" }, 404));
 
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    // In wrangler dev, env contains DB binding; pass to Hono
-    return app.fetch(request, env, ctx);
-  },
-} satisfies ExportedHandler<Env>;
+export default app;

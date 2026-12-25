@@ -20,6 +20,10 @@ coverage
 .env.*
 !.env.example
 *.local
+*.pem
+*.key
+*.jks
+*.keystore
 
 # Editor directories and files
 .vscode/*
@@ -31,3 +35,4 @@ coverage
 *.njsproj
 *.sln
 *.sw?
+*.tsbuildinfo

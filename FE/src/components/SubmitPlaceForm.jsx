@@ -96,12 +96,6 @@ export function SubmitPlaceForm() {
     }
     try {
       const imageUrl = await compressReviewImage(file);
-      if (imageUrl.length > 900_000) {
-        toast.error("Foto terlalu besar setelah dikompresi, coba foto lain.");
-        setForm((current) => ({ ...current, imageUrl: "" }));
-        event.target.value = "";
-        return;
-      }
       setForm((current) => ({ ...current, imageUrl }));
     } catch (error) {
       toast.error(error.message);

@@ -1,9 +1,16 @@
+import { shareableImageUrl } from "../lib/images.js";
+
+/** JSON untuk di dalam <script>. "<" di-escape supaya isi data tidak bisa menutup tag-nya. */
+export function serializeJsonLd(data) {
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}
+
 export function JsonLd({ data }) {
   if (!data) return null;
   return (
     <script
       type="application/ld+json"
-      dangerouslySetInnerHTML={{ __html: JSON.stringify(data) }}
+      dangerouslySetInnerHTML={{ __html: serializeJsonLd(data) }}
     />
   );
 }
@@ -55,9 +62,8 @@ export function placeJsonLd(place, siteUrl) {
       longitude: Number(place.longitude),
     };
   }
-  if (place.image_url) {
-    data.image = place.image_url;
-  }
+  const image = shareableImageUrl(place.image_url, base);
+  if (image) data.image = image;
   if (place.review_count > 0) {
     data.aggregateRating = {
       "@type": "AggregateRating",
