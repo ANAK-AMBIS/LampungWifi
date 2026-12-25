@@ -4,14 +4,14 @@ services:
       context: .
       dockerfile: BE/Dockerfile
     container_name: balamwifi-be
-    expose:
-      - "8787"
+    # Hanya bisa dijangkau dari komputer ini. Pengunjung lewat FE (port 3000).
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     environment:
       - NODE_ENV=production
       - PORT=8787
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY:-}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - SESSION_SECRET=${SESSION_SECRET:-}
@@ -20,6 +20,10 @@ services:
       - SPEEDTEST_MAX_DISTANCE_M=${SPEEDTEST_MAX_DISTANCE_M:-150}
       - DATABASE_URL=${DATABASE_URL:-}
       - CORS_ORIGIN=${CORS_ORIGIN:-}
+      - TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-0}
+      - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-300}
+      - DATABASE_CA_FILE=${DATABASE_CA_FILE:-}
+      - IMAGE_REMOTE_HOSTS=${NEXT_IMAGE_REMOTE_HOSTS:-}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8787/api/health"]
       interval: 30s
@@ -40,6 +44,8 @@ services:
     environment:
       - NODE_ENV=production
       - API_SERVER_URL=http://be:8787
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY:-}
+      - TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS:-}
       - NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL:-}
     depends_on:
       be:
@@ -51,7 +57,7 @@ services:
     container_name: balamwifi-db
     environment:
       POSTGRES_USER: balamwifi
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-balamwifi}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
       POSTGRES_DB: balamwifi
     ports:
       - "127.0.0.1:5432:5432"
