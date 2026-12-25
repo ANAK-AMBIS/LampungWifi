@@ -74,6 +74,20 @@ CREATE TABLE IF NOT EXISTS reviews (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- Satu ulasan per anggota per tempat. Ulasan ganda yang lama dipindah ke arsip.
+CREATE TABLE IF NOT EXISTS reviews_archive (
+  review_id INTEGER PRIMARY KEY,
+  review TEXT NOT NULL,
+  archived_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+INSERT OR IGNORE INTO reviews_archive (review_id, review)
+SELECT o.id, json_object('id', o.id, 'place_id', o.place_id, 'author_name', o.author_name, 'author_email', o.author_email, 'review_title', o.review_title, 'rating_speed', o.rating_speed, 'rating_comfort', o.rating_comfort, 'image_url', o.image_url, 'comment', o.comment, 'created_at', o.created_at)
+FROM reviews o
+WHERE EXISTS (SELECT 1 FROM reviews n WHERE n.place_id = o.place_id AND n.author_email = o.author_email AND n.id > o.id);
+DELETE FROM reviews
+WHERE EXISTS (SELECT 1 FROM reviews n WHERE n.place_id = reviews.place_id AND n.author_email = reviews.author_email AND n.id > reviews.id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_one_per_member ON reviews(place_id, author_email);
 CREATE INDEX IF NOT EXISTS idx_reviews_place_id ON reviews(place_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_place_created_at ON reviews(place_id, created_at DESC);
 
@@ -152,3 +166,9 @@ CREATE INDEX IF NOT EXISTS idx_speed_tests_place ON speed_tests(place_id, create
 CREATE INDEX IF NOT EXISTS idx_speed_tests_email ON speed_tests(tested_by_email);
 CREATE INDEX IF NOT EXISTS idx_speed_tests_created_at ON speed_tests(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_speed_tests_claimed_ssid ON speed_tests(claimed_ssid);
+
+-- ── revoked_sessions ───────────────────────────────────
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+  fingerprint TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL
+);

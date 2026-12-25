@@ -35,7 +35,7 @@ export function createSessionToken(secret, user, nowSeconds = Math.floor(Date.no
 
 /** Kembalikan isi session, atau null bila tidak sah atau kedaluwarsa. */
 export function readSessionToken(secret, token, nowSeconds = Math.floor(Date.now() / 1000)) {
-  if (!secret || !token) return null;
+  if (!secret || !token || typeof token !== "string") return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [header, payload, signature] = parts;
@@ -49,4 +49,37 @@ export function readSessionToken(secret, token, nowSeconds = Math.floor(Date.now
   } catch {
     return null;
   }
+}
+
+// ── Session admin ─────────────────────────────────
+export const ADMIN_SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
+
+// Kuncinya ikut ADMIN_TOKEN: mengganti token langsung mematikan semua session admin.
+function adminSessionKey(secret, adminToken) {
+  return crypto.createHmac("sha256", adminToken).update(`admin-session:${secret ?? ""}`).digest("hex");
+}
+
+export function createAdminSession(secret, adminToken, nowSeconds = Math.floor(Date.now() / 1000)) {
+  const header = encode({ alg: "HS256", typ: "JWT" });
+  const payload = encode({
+    jti: crypto.randomUUID(),
+    iat: nowSeconds,
+    exp: nowSeconds + ADMIN_SESSION_MAX_AGE_SECONDS,
+  });
+  const signature = sign(adminSessionKey(secret, adminToken), `${header}.${payload}`);
+  return `${header}.${payload}.${signature}`;
+}
+
+export function readAdminSession(secret, adminToken, token) {
+  return adminToken ? readSessionToken(adminSessionKey(secret, adminToken), token) : null;
+}
+
+/** Yang disimpan saat logout hanya sidik jarinya, bukan token yang masih bisa dipakai. */
+export function sessionFingerprint(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+
+/** Kapan token berhenti berlaku, untuk membersihkan catatan logout. */
+export function sessionExpiry(session) {
+  return new Date(Number(session.exp ?? session.iat + SESSION_MAX_AGE_SECONDS) * 1000);
 }

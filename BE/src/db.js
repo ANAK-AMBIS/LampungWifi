@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { databaseConfig } from "./databaseConfig.js";
+import { PublicError } from "./errors.js";
 import { seedPlaces, seedReviews, seedUsers } from "./seedData.js";
+import { SPEED_STATS_DAYS, summarizeSpeedTests } from "./speedStats.js";
+
+const REVIEWS_ON_DETAIL = 20;
+const placeNotFound = () => new PublicError(404, "Place not found");
 
 const searchableFields = ["name", "address", "district", "category"];
 
@@ -297,14 +303,13 @@ function mapSpeedRow(row) {
   };
 }
 
-function computeSpeedStats(list) {
-  if (!list.length) return { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null };
-  const dl = list.map((r) => r.download_mbps).filter((v) => v != null);
-  const ul = list.map((r) => r.upload_mbps).filter((v) => v != null);
-  const ping = list.map((r) => r.ping_ms).filter((v) => v != null);
-  const jitter = list.map((r) => r.jitter_ms).filter((v) => v != null);
-  const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null);
-  return { count: list.length, avg_download: avg(dl), avg_upload: avg(ul), avg_ping: avg(ping), avg_jitter: avg(jitter) };
+/** Salin data WiFi yang berlaku ke tempatnya; tanpa kredensial berarti dikosongkan. */
+function applyWifi(place, cred) {
+  place.wifi_ssid = cred?.ssid ?? null;
+  place.wifi_password = cred?.password ?? null;
+  place.password_source = cred?.password_source ?? null;
+  place.wifi_band = cred?.band ?? null;
+  place.updated_at = new Date().toISOString();
 }
 
 function createMemoryStore() {
@@ -318,6 +323,7 @@ function createMemoryStore() {
   const wifiCredentials = [];
   const wifiRatings = [];
   const speedTests = [];
+  const revokedSessions = new Map();
   let nextSpeedId = 1;
   // init from places with wifi_password/ssid as approved creds
   for (const p of places) {
@@ -375,9 +381,33 @@ function createMemoryStore() {
   let nextPlaceId = Math.max(...places.map((item) => item.id)) + 1;
   let nextReviewId = Math.max(...reviews.map((item) => item.id)) + 1;
 
+  function speedStatsFor(placeId) {
+    const tests = speedTests
+      .filter((s) => Number(s.place_id) === Number(placeId))
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    const since = Date.now() - SPEED_STATS_DAYS * 24 * 60 * 60 * 1000;
+    const recent = tests.filter((s) => new Date(s.created_at).getTime() > since);
+    return { ...summarizeSpeedTests(recent), total: tests.length, last_test_at: tests[0]?.created_at ?? null };
+  }
+
+  function reviewsOf(placeId) {
+    return reviews
+      .filter((item) => Number(item.place_id) === Number(placeId))
+      .sort((left, right) => new Date(right.created_at) - new Date(left.created_at));
+  }
+
   return {
     mode: "memory",
     async initialize() {},
+    async isSessionRevoked(fingerprint) {
+      return revokedSessions.has(fingerprint);
+    },
+    async revokeSession(fingerprint, expiresAt) {
+      for (const [key, expiry] of revokedSessions) {
+        if (expiry < new Date()) revokedSessions.delete(key);
+      }
+      revokedSessions.set(fingerprint, expiresAt);
+    },
     async getUserByEmail(email) {
       return usersByEmail.get(String(email ?? "").toLowerCase()) ?? null;
     },
@@ -456,12 +486,7 @@ function createMemoryStore() {
         return null;
       }
 
-      const placeReviews = reviews
-        .filter((item) => Number(item.place_id) === Number(placeId))
-        .sort(
-          (left, right) =>
-            new Date(right.created_at) - new Date(left.created_at),
-        );
+      const placeReviews = reviewsOf(placeId).slice(0, REVIEWS_ON_DETAIL);
 
       const isAuth = Boolean(opts.isAuthenticated);
       const maskedPlace = applyHypeMask(withSubmitterBadge(withMetricsMap(place, metricsMap), usersByEmail), isAuth);
@@ -483,9 +508,7 @@ function createMemoryStore() {
       const placeSpeedTests = speedTests
         .filter((s) => Number(s.place_id) === Number(placeId))
         .map((s) => withTesterBadge(s, usersByEmail));
-      const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      const recent30 = placeSpeedTests.filter((s) => new Date(s.created_at).getTime() > thirtyDaysAgo);
-      const speedStats = { ...computeSpeedStats(recent30), total: placeSpeedTests.length, last_test_at: placeSpeedTests[0]?.created_at ?? null };
+      const speedStats = speedStatsFor(placeId);
       const recentSpeedTests = placeSpeedTests.slice(0, 5);
 
       return {
@@ -518,26 +541,57 @@ function createMemoryStore() {
 
       return withMetricsMap(record, buildMetricsMap(reviews));
     },
-    async createReview(payload) {
+    /** Satu ulasan per anggota per tempat: kiriman berikutnya mengganti yang lama. */
+    async saveReview(payload) {
       const normalized = normalizeReviewPayload(payload);
-      const place = places.find(
-        (item) => Number(item.id) === normalized.place_id,
+      const place = places.find((item) => Number(item.id) === normalized.place_id);
+      if (!place || place.status !== "approved") throw placeNotFound();
+
+      const existing = reviews.find(
+        (item) =>
+          Number(item.place_id) === normalized.place_id &&
+          item.author_email === normalized.author_email,
       );
-
-      if (!place || place.status !== "approved") {
-        throw new Error("Review can only be added to approved places");
+      if (existing) {
+        Object.assign(existing, normalized);
+        return { review: existing, updated: true };
       }
-
-      const record = {
-        id: nextReviewId,
-        ...normalized,
-        created_at: new Date().toISOString(),
-      };
-
+      const record = { id: nextReviewId, ...normalized, created_at: new Date().toISOString() };
       nextReviewId += 1;
       reviews.unshift(record);
-
-      return record;
+      return { review: record, updated: false };
+    },
+    async listReviews(placeId, { limit = REVIEWS_ON_DETAIL, offset = 0 } = {}) {
+      const all = reviewsOf(placeId);
+      return {
+        data: all.slice(offset, offset + limit).map((r) => withAuthorBadge(r, usersByEmail)),
+        total: all.length,
+      };
+    },
+    async listAdminReviews({ limit = 50, offset = 0 } = {}) {
+      const all = [...reviews].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      return {
+        data: all.slice(offset, offset + limit).map((review) => ({
+          ...withAuthorBadge(review, usersByEmail),
+          place_name: places.find((p) => p.id === review.place_id)?.name ?? null,
+        })),
+        total: all.length,
+      };
+    },
+    async deleteReview(reviewId) {
+      const index = reviews.findIndex((item) => Number(item.id) === Number(reviewId));
+      if (index < 0) return null;
+      const [removed] = reviews.splice(index, 1);
+      return Number(removed.place_id);
+    },
+    async getPlaceImage(placeId) {
+      const place = places.find((item) => Number(item.id) === Number(placeId));
+      return place ? { status: place.status, image_url: place.image_url } : null;
+    },
+    async getReviewImage(reviewId) {
+      const review = reviews.find((item) => Number(item.id) === Number(reviewId));
+      const place = places.find((item) => Number(item.id) === Number(review?.place_id));
+      return place ? { status: place.status, image_url: review.image_url } : null;
     },
     async listAdminSubmissions() {
       const metricsMap = buildMetricsMap(reviews);
@@ -632,10 +686,10 @@ function createMemoryStore() {
     },
     async createWifiCredential(payload) {
       const normalized = normalizeWifiPayload(payload);
-      if (!normalized.ssid) throw new Error("SSID wajib diisi");
+      if (!normalized.ssid) throw new PublicError(400, "SSID wajib diisi");
       const place = places.find((p) => Number(p.id) === Number(normalized.place_id));
-      if (!place || place.status !== "approved") throw new Error("Place not found or not approved");
-      if (normalized.password && !normalized.password_source) throw new Error("password_source wajib saat password diisi");
+      if (!place || place.status !== "approved") throw placeNotFound();
+      if (normalized.password && !normalized.password_source) throw new PublicError(400, "password_source wajib saat password diisi");
       const record = {
         id: nextWifiId++,
         place_id: normalized.place_id,
@@ -656,9 +710,12 @@ function createMemoryStore() {
     },
     async rateWifiCredential(credentialId, payload) {
       const cred = wifiCredentials.find((c) => Number(c.id) === Number(credentialId));
-      if (!cred || cred.status !== "approved") throw new Error("Credential not found or not approved");
+      const place = places.find((p) => Number(p.id) === Number(cred?.place_id));
+      if (cred?.status !== "approved" || place?.status !== "approved") {
+        throw new PublicError(404, "Credential not found");
+      }
       const existing = wifiRatings.find((r) => Number(r.credential_id) === Number(credentialId) && r.rater_email === payload.raterEmail);
-      if (existing) throw new Error("Kamu sudah memberi rating untuk kredensial ini");
+      if (existing) throw new PublicError(409, "Kamu sudah memberi rating untuk kredensial ini");
       const record = {
         id: nextWifiRatingId++,
         credential_id: Number(credentialId),
@@ -687,32 +744,63 @@ function createMemoryStore() {
     async updateWifiCredentialStatus(credentialId, status) {
       const cred = wifiCredentials.find((c) => Number(c.id) === Number(credentialId));
       if (!cred) return null;
+      const place = places.find((p) => Number(p.id) === Number(cred.place_id));
+      const wasApproved = cred.status === "approved";
+      const matchesPlace = (item) =>
+        (place.wifi_ssid == null || place.wifi_ssid === item.ssid) &&
+        (place.wifi_password ?? null) === (item.password ?? null);
+
+      if (status === "approved" && place?.wifi_ssid) {
+        // Simpan WiFi dari kiriman awal sebagai kredensial sebelum ditimpa.
+        const known = wifiCredentials.some(
+          (c) =>
+            Number(c.place_id) === Number(place.id) &&
+            matchesPlace(c) &&
+            (c.status !== "pending" || c === cred),
+        );
+        if (!known) {
+          wifiCredentials.push({
+            id: nextWifiId++,
+            place_id: place.id,
+            ssid: place.wifi_ssid,
+            password: place.wifi_password ?? null,
+            band: place.wifi_band || "auto",
+            password_source: place.password_source ?? null,
+            submitted_by_name: place.submitter_name || "Admin",
+            submitted_by_email: place.submitter_email || "admin@balamwifi.id",
+            status: "approved",
+            avg_rating: 0,
+            rating_count: 0,
+            created_at: place.created_at,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+
       cred.status = status;
       cred.updated_at = new Date().toISOString();
-      if (status === "approved") {
-        const place = places.find((p) => Number(p.id) === Number(cred.place_id));
-        if (place) {
-          place.wifi_ssid = cred.ssid;
-          place.wifi_password = cred.password;
-          place.password_source = cred.password_source;
-          place.wifi_band = cred.band;
-          place.updated_at = new Date().toISOString();
-        }
+      if (place && status === "approved") {
+        applyWifi(place, cred);
+      } else if (place && wasApproved && matchesPlace(cred)) {
+        const next = wifiCredentials
+          .filter((c) => Number(c.place_id) === Number(place.id) && c.status === "approved")
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+        applyWifi(place, next);
       }
       return cred;
     },
     async createSpeedTest(payload, meta = {}) {
       const normalized = normalizeSpeedPayload(payload);
-      if (!normalized.place_id || !Number.isFinite(normalized.place_id)) throw new Error("placeId wajib");
+      if (!normalized.place_id || !Number.isFinite(normalized.place_id)) throw new PublicError(400, "placeId wajib");
       const place = places.find((p) => Number(p.id) === Number(normalized.place_id));
-      if (!place || place.status !== "approved") throw new Error("Place not found or not approved");
-      if (normalized.download_mbps == null || !Number.isFinite(normalized.download_mbps)) throw new Error("downloadMbps wajib");
+      if (!place || place.status !== "approved") throw placeNotFound();
+      if (normalized.download_mbps == null || !Number.isFinite(normalized.download_mbps)) throw new PublicError(400, "downloadMbps wajib");
       // rate limit 3/jam per user per place
       const effectiveEmail = normalized.tested_by_email || meta.testerEmail;
-      if (!effectiveEmail) throw new Error("tester email wajib");
+      if (!effectiveEmail) throw new PublicError(400, "tester email wajib");
       const oneHourAgo = Date.now() - 60 * 60 * 1000;
       const recent = speedTests.filter((s) => Number(s.place_id) === Number(normalized.place_id) && s.tested_by_email === effectiveEmail && new Date(s.created_at).getTime() > oneHourAgo);
-      if (recent.length >= 3) throw new Error("Batas 3 tes per jam per lokasi tercapai");
+      if (recent.length >= 3) throw new PublicError(429, "Batas 3 tes per jam per lokasi tercapai");
       const record = {
         id: nextSpeedId++,
         place_id: normalized.place_id,
@@ -747,18 +835,10 @@ function createMemoryStore() {
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
       const total = filtered.length;
       const slice = filtered.slice(offset, offset + limit);
-      // 30-day stats
-      const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      const recent30 = filtered.filter((s) => new Date(s.created_at).getTime() > thirtyDaysAgo);
-      const stats = { ...computeSpeedStats(recent30), total, last_test_at: filtered[0]?.created_at ?? null };
-      const overall = computeSpeedStats(filtered);
-      return { data: slice, total, stats, overall };
+      return { data: slice, total, stats: speedStatsFor(placeId) };
     },
     async getSpeedStats(placeId) {
-      const filtered = speedTests.filter((s) => Number(s.place_id) === Number(placeId));
-      const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      const recent30 = filtered.filter((s) => new Date(s.created_at).getTime() > thirtyDaysAgo);
-      return { ...computeSpeedStats(recent30), total: filtered.length, recent30Count: recent30.length, last_test_at: filtered[0]?.created_at ?? null };
+      return speedStatsFor(placeId);
     },
   };
 }
@@ -872,7 +952,7 @@ const placeListColumns = `
   p.wifi_band,
   p.is_hype,
   p.image_tone,
-  p.image_url,
+  CASE WHEN p.image_url LIKE 'data:%' THEN '/api/places/' || p.id || '/image' ELSE p.image_url END AS image_url,
   p.submitter_name,
   p.status,
   p.created_at,
@@ -881,18 +961,56 @@ const placeListColumns = `
   u_sub.is_trusted AS submitter_is_trusted
 `;
 
+// Tanpa raw_summary, hash IP, dan koordinat: tidak pernah ditampilkan di daftar.
+const speedTestColumns = `
+  st.id, st.place_id, st.download_mbps, st.upload_mbps, st.ping_ms, st.jitter_ms,
+  st.loaded_latency_ms, st.packet_loss, st.duration_ms, st.tested_by_name, st.tested_by_email,
+  st.claimed_ssid, st.distance_m, st.verified_via, st.created_at
+`;
+
+const reviewColumns = `
+  r.id, r.place_id, r.author_name, r.author_email, r.review_title, r.rating_speed, r.rating_comfort,
+  CASE WHEN r.image_url LIKE 'data:%' THEN '/api/reviews/' || r.id || '/image' ELSE r.image_url END AS image_url,
+  r.comment, r.created_at
+`;
+
 async function createPostgresStore() {
   const { default: pg } = await import("pg");
   const { Pool } = pg;
-  const connectionString = process.env.DATABASE_URL;
-  const requiresSsl = !/(localhost|127\.0\.0\.1)/i.test(connectionString);
   const __filename = fileURLToPath(import.meta.url);
   const __dirname = path.dirname(__filename);
   const schemaSql = readFileSync(path.join(__dirname, "..", "db", "schema.sql"), "utf8");
-  const pool = new Pool({
-    connectionString,
-    ssl: requiresSsl ? { rejectUnauthorized: false } : false,
-  });
+  const pool = new Pool(
+    databaseConfig(process.env.DATABASE_URL, { caFile: process.env.DATABASE_CA_FILE }),
+  );
+
+  async function loadReviews(placeId, limit, offset) {
+    const result = await pool.query(
+      `SELECT ${reviewColumns}, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted
+       FROM reviews r
+       LEFT JOIN users u_author ON u_author.email = r.author_email
+       WHERE r.place_id = $1
+       ORDER BY r.created_at DESC, r.id DESC LIMIT $2 OFFSET $3`,
+      [placeId, limit, offset],
+    );
+    return result.rows;
+  }
+
+  async function loadSpeedStats(placeId) {
+    const [recent, overall] = await Promise.all([
+      pool.query(
+        `SELECT tested_by_email, download_mbps, upload_mbps, ping_ms, jitter_ms, created_at
+         FROM speed_tests
+         WHERE place_id = $1 AND created_at > NOW() - make_interval(days => $2)`,
+        [placeId, SPEED_STATS_DAYS],
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total, MAX(created_at) AS last_test_at FROM speed_tests WHERE place_id = $1`,
+        [placeId],
+      ),
+    ]);
+    return { ...summarizeSpeedTests(recent.rows), ...overall.rows[0] };
+  }
 
   async function refreshPlaceMetrics(placeId) {
     await pool.query(
@@ -956,6 +1074,21 @@ async function createPostgresStore() {
 
   return {
     mode: "postgres",
+    close: () => pool.end(),
+    async isSessionRevoked(fingerprint) {
+      const result = await pool.query(
+        `SELECT 1 FROM revoked_sessions WHERE fingerprint = $1`,
+        [fingerprint],
+      );
+      return result.rowCount > 0;
+    },
+    async revokeSession(fingerprint, expiresAt) {
+      await pool.query(`DELETE FROM revoked_sessions WHERE expires_at < NOW()`);
+      await pool.query(
+        `INSERT INTO revoked_sessions (fingerprint, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [fingerprint, expiresAt],
+      );
+    },
     async initialize() {
       if (process.env.DB_SCHEMA_SYNC === "false") {
         return;
@@ -1062,20 +1195,10 @@ async function createPostgresStore() {
       const basePlace = mapRow(placeResult.rows[0]);
       const maskedPlace = applyHypeMask(basePlace, isAuth);
 
-      const reviewsResult = await pool.query(
-        `
-            SELECT
-              r.id, r.place_id, r.author_name, r.author_email, r.review_title,
-              r.rating_speed, r.rating_comfort, r.image_url, r.comment, r.created_at,
-              u_author.role AS author_role,
-              u_author.is_trusted AS author_is_trusted
-            FROM reviews r
-            LEFT JOIN users u_author ON u_author.email = r.author_email
-            WHERE r.place_id = $1
-            ORDER BY r.created_at DESC
-          `,
-        [placeId],
-      ).catch(() => ({ rows: [] }));
+      const placeReviews = await loadReviews(placeId, REVIEWS_ON_DETAIL, 0).catch((e) => {
+        console.error("[db] reviews fallback:", e.message);
+        return [];
+      });
 
       let relatedRows;
       try {
@@ -1157,7 +1280,7 @@ async function createPostgresStore() {
       try {
          const stRes = await pool.query(
            `SELECT
-              st.*,
+              ${speedTestColumns},
               u_tester.role AS tested_by_role,
               u_tester.is_trusted AS tested_by_is_trusted
             FROM speed_tests st
@@ -1167,27 +1290,14 @@ async function createPostgresStore() {
            [placeId],
          );
         speedTestsRaw = stRes.rows.map(mapSpeedRow);
-        const statsRes = await pool.query(
-          `SELECT COUNT(*)::int as count, ROUND(AVG(download_mbps)::numeric,1) as avg_download, ROUND(AVG(upload_mbps)::numeric,1) as avg_upload, ROUND(AVG(ping_ms)::numeric,1) as avg_ping, ROUND(AVG(jitter_ms)::numeric,1) as avg_jitter FROM speed_tests WHERE place_id = $1 AND created_at > NOW() - INTERVAL '30 days'`,
-          [placeId],
-        );
-        const totalRes = await pool.query(`SELECT COUNT(*)::int as total, MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = $1`, [placeId]);
-        speedStats = {
-          count: Number(statsRes.rows[0]?.count ?? 0),
-          avg_download: statsRes.rows[0]?.avg_download != null ? Number(statsRes.rows[0].avg_download) : null,
-          avg_upload: statsRes.rows[0]?.avg_upload != null ? Number(statsRes.rows[0].avg_upload) : null,
-          avg_ping: statsRes.rows[0]?.avg_ping != null ? Number(statsRes.rows[0].avg_ping) : null,
-          avg_jitter: statsRes.rows[0]?.avg_jitter != null ? Number(statsRes.rows[0].avg_jitter) : null,
-          total: Number(totalRes.rows[0]?.total ?? 0),
-          last_test_at: totalRes.rows[0]?.last_test_at ?? null,
-        };
+        speedStats = await loadSpeedStats(placeId);
       } catch (e) {
         console.error("[db] speed_tests fallback:", e.message);
       }
 
       return {
         ...maskedPlace,
-        reviews: reviewsResult.rows,
+        reviews: placeReviews,
         wifi_credentials: credsWithRatings,
         wifi_credentials_total: wifiCredsRaw.length,
         speed_tests: speedTestsRaw,
@@ -1255,22 +1365,25 @@ async function createPostgresStore() {
         review_count: 0,
       });
     },
-    async createReview(payload) {
+    async saveReview(payload) {
       const normalized = normalizeReviewPayload(payload);
-      const placeCheck = await pool.query(
-        "SELECT status FROM places WHERE id = $1",
-        [normalized.place_id],
-      );
-
-      if (!placeCheck.rows.length || placeCheck.rows[0].status !== "approved") {
-        throw new Error("Review can only be added to approved places");
-      }
+      const placeCheck = await pool.query("SELECT status FROM places WHERE id = $1", [
+        normalized.place_id,
+      ]);
+      if (placeCheck.rows[0]?.status !== "approved") throw placeNotFound();
 
       const result = await pool.query(
         `
-          INSERT INTO reviews (place_id, author_name, author_email, review_title, rating_speed, rating_comfort, image_url, comment)
+          INSERT INTO reviews AS r (place_id, author_name, author_email, review_title, rating_speed, rating_comfort, image_url, comment)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          RETURNING id, place_id, author_name, author_email, review_title, rating_speed, rating_comfort, image_url, comment, created_at
+          ON CONFLICT (place_id, author_email) DO UPDATE
+          SET author_name = EXCLUDED.author_name,
+              review_title = EXCLUDED.review_title,
+              rating_speed = EXCLUDED.rating_speed,
+              rating_comfort = EXCLUDED.rating_comfort,
+              image_url = EXCLUDED.image_url,
+              comment = EXCLUDED.comment
+          RETURNING ${reviewColumns}, (xmax <> 0) AS updated
         `,
         [
           normalized.place_id,
@@ -1285,7 +1398,47 @@ async function createPostgresStore() {
       );
       await refreshPlaceMetrics(normalized.place_id);
 
-      return result.rows[0];
+      const { updated, ...review } = result.rows[0];
+      return { review, updated };
+    },
+    async listReviews(placeId, { limit = REVIEWS_ON_DETAIL, offset = 0 } = {}) {
+      const [data, count] = await Promise.all([
+        loadReviews(placeId, limit, offset),
+        pool.query(`SELECT COUNT(*)::int AS total FROM reviews WHERE place_id = $1`, [placeId]),
+      ]);
+      return { data, total: count.rows[0].total };
+    },
+    async listAdminReviews({ limit = 50, offset = 0 } = {}) {
+      const [result, count] = await Promise.all([
+        pool.query(
+          `SELECT ${reviewColumns}, p.name AS place_name, u_author.role AS author_role, u_author.is_trusted AS author_is_trusted
+           FROM reviews r
+           JOIN places p ON p.id = r.place_id
+           LEFT JOIN users u_author ON u_author.email = r.author_email
+           ORDER BY r.created_at DESC, r.id DESC LIMIT $1 OFFSET $2`,
+          [limit, offset],
+        ),
+        pool.query(`SELECT COUNT(*)::int AS total FROM reviews`),
+      ]);
+      return { data: result.rows, total: count.rows[0].total };
+    },
+    async deleteReview(reviewId) {
+      const result = await pool.query(`DELETE FROM reviews WHERE id = $1 RETURNING place_id`, [reviewId]);
+      const placeId = result.rows[0]?.place_id;
+      if (!placeId) return null;
+      await refreshPlaceMetrics(placeId);
+      return placeId;
+    },
+    async getPlaceImage(placeId) {
+      const result = await pool.query(`SELECT status, image_url FROM places WHERE id = $1`, [placeId]);
+      return result.rows[0] ?? null;
+    },
+    async getReviewImage(reviewId) {
+      const result = await pool.query(
+        `SELECT p.status, r.image_url FROM reviews r JOIN places p ON p.id = r.place_id WHERE r.id = $1`,
+        [reviewId],
+      );
+      return result.rows[0] ?? null;
     },
     async listAdminSubmissions() {
       const statsResult = await pool.query(
@@ -1386,7 +1539,7 @@ async function createPostgresStore() {
     async listUserReviews(email) {
       const result = await pool.query(
         `SELECT
-           r.*,
+           ${reviewColumns},
            u_author.role AS author_role,
            u_author.is_trusted AS author_is_trusted
          FROM reviews r
@@ -1438,10 +1591,10 @@ async function createPostgresStore() {
     },
     async createWifiCredential(payload) {
       const normalized = normalizeWifiPayload(payload);
-      if (!normalized.ssid) throw new Error("SSID wajib diisi");
+      if (!normalized.ssid) throw new PublicError(400, "SSID wajib diisi");
       const placeCheck = await pool.query(`SELECT status, is_hype FROM places WHERE id = $1`, [normalized.place_id]);
-      if (!placeCheck.rows.length || placeCheck.rows[0].status !== "approved") throw new Error("Place not found or not approved");
-      if (normalized.password && !normalized.password_source) throw new Error("password_source wajib saat password diisi");
+      if (!placeCheck.rows.length || placeCheck.rows[0].status !== "approved") throw placeNotFound();
+      if (normalized.password && !normalized.password_source) throw new PublicError(400, "password_source wajib saat password diisi");
       const band = ["2.4GHz", "5GHz", "6GHz", "auto"].includes(normalized.band) ? normalized.band : "auto";
       const result = await pool.query(
         `INSERT INTO wifi_credentials (place_id, ssid, password, band, password_source, submitted_by_name, submitted_by_email, status)
@@ -1451,8 +1604,12 @@ async function createPostgresStore() {
       return mapWifiRow(result.rows[0]);
     },
     async rateWifiCredential(credentialId, payload) {
-      const credRes = await pool.query(`SELECT * FROM wifi_credentials WHERE id = $1`, [credentialId]);
-      if (!credRes.rows.length || credRes.rows[0].status !== "approved") throw new Error("Credential not found or not approved");
+      const credRes = await pool.query(
+        `SELECT 1 FROM wifi_credentials wc JOIN places p ON p.id = wc.place_id
+         WHERE wc.id = $1 AND wc.status = 'approved' AND p.status = 'approved'`,
+        [credentialId],
+      );
+      if (!credRes.rowCount) throw new PublicError(404, "Credential not found");
       try {
         const result = await pool.query(
           `INSERT INTO wifi_credential_ratings (credential_id, rater_name, rater_email, rating, comment)
@@ -1465,7 +1622,7 @@ async function createPostgresStore() {
         );
         return result.rows[0];
       } catch (e) {
-        if (e.code === "23505") throw new Error("Kamu sudah memberi rating untuk kredensial ini", { cause: e });
+        if (e.code === "23505") throw new PublicError(409, "Kamu sudah memberi rating untuk kredensial ini", { cause: e });
         throw e;
       }
     },
@@ -1488,26 +1645,86 @@ async function createPostgresStore() {
       }
     },
     async updateWifiCredentialStatus(credentialId, status) {
-      const result = await pool.query(`UPDATE wifi_credentials SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *`, [credentialId, status]);
-      if (!result.rows.length) return null;
-      if (status === "approved") {
-        const cred = result.rows[0];
-        await pool.query(`UPDATE places SET wifi_ssid = $2, wifi_password = $3, password_source = $4, wifi_band = $5, updated_at = NOW() WHERE id = $1`, [cred.place_id, cred.ssid, cred.password, cred.password_source, cred.band]);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const found = await client.query(
+          `SELECT wc.*, p.id AS locked_place FROM wifi_credentials wc
+           JOIN places p ON p.id = wc.place_id
+           WHERE wc.id = $1 FOR UPDATE`,
+          [credentialId],
+        );
+        const cred = found.rows[0];
+        if (!cred) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+
+        if (status === "approved") {
+          // Simpan WiFi dari kiriman awal sebagai kredensial sebelum ditimpa.
+          await client.query(
+            `INSERT INTO wifi_credentials (place_id, ssid, password, band, password_source, submitted_by_name, submitted_by_email, status, created_at)
+             SELECT p.id, p.wifi_ssid, p.wifi_password, COALESCE(p.wifi_band, 'auto'), p.password_source,
+                    COALESCE(p.submitter_name, 'Admin'), COALESCE(p.submitter_email, 'admin@balamwifi.id'), 'approved', p.created_at
+             FROM places p
+             WHERE p.id = $1 AND p.wifi_ssid IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM wifi_credentials w
+                 WHERE w.place_id = p.id AND w.ssid = p.wifi_ssid
+                   AND w.password IS NOT DISTINCT FROM p.wifi_password
+                   AND (w.status <> 'pending' OR w.id = $2)
+               )`,
+            [cred.place_id, credentialId],
+          );
+        }
+        const updated = await client.query(
+          `UPDATE wifi_credentials SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *`,
+          [credentialId, status],
+        );
+        if (status === "approved") {
+          await client.query(
+            `UPDATE places SET wifi_ssid = $2, wifi_password = $3, password_source = $4, wifi_band = $5, updated_at = NOW() WHERE id = $1`,
+            [cred.place_id, cred.ssid, cred.password, cred.password_source, cred.band],
+          );
+        } else if (cred.status === "approved") {
+          // Pakai kredensial lain yang masih disetujui, atau kosongkan.
+          await client.query(
+            `UPDATE places p
+             SET wifi_ssid = n.ssid, wifi_password = n.password, password_source = n.password_source,
+                 wifi_band = n.band, updated_at = NOW()
+             FROM (SELECT 1) one
+             LEFT JOIN LATERAL (
+               SELECT ssid, password, password_source, band FROM wifi_credentials
+               WHERE place_id = $1 AND status = 'approved'
+               ORDER BY created_at DESC, id DESC LIMIT 1
+             ) n ON TRUE
+             WHERE p.id = $1
+               AND (p.wifi_ssid IS NULL OR p.wifi_ssid = $2)
+               AND p.wifi_password IS NOT DISTINCT FROM $3::text`,
+            [cred.place_id, cred.ssid, cred.password],
+          );
+        }
+        await client.query("COMMIT");
+        return mapWifiRow(updated.rows[0]);
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
       }
-      return mapWifiRow(result.rows[0]);
     },
     async createSpeedTest(payload, meta = {}) {
       const normalized = normalizeSpeedPayload(payload);
-      if (!normalized.place_id || !Number.isFinite(normalized.place_id)) throw new Error("placeId wajib");
+      if (!normalized.place_id || !Number.isFinite(normalized.place_id)) throw new PublicError(400, "placeId wajib");
       const placeCheck = await pool.query(`SELECT status FROM places WHERE id = $1`, [normalized.place_id]);
-      if (!placeCheck.rows.length || placeCheck.rows[0].status !== "approved") throw new Error("Place not found or not approved");
-      if (normalized.download_mbps == null || !Number.isFinite(normalized.download_mbps)) throw new Error("downloadMbps wajib");
+      if (!placeCheck.rows.length || placeCheck.rows[0].status !== "approved") throw placeNotFound();
+      if (normalized.download_mbps == null || !Number.isFinite(normalized.download_mbps)) throw new PublicError(400, "downloadMbps wajib");
       // rate limit 3/jam
       const effectiveEmailPg = normalized.tested_by_email || meta.testerEmail;
-      if (!effectiveEmailPg) throw new Error("tester email wajib");
+      if (!effectiveEmailPg) throw new PublicError(400, "tester email wajib");
       try {
         const recentRes = await pool.query(`SELECT COUNT(*)::int as cnt FROM speed_tests WHERE place_id = $1 AND tested_by_email = $2 AND created_at > NOW() - INTERVAL '1 hour'`, [normalized.place_id, effectiveEmailPg]);
-        if ((recentRes.rows[0]?.cnt ?? 0) >= 3) throw new Error("Batas 3 tes per jam per lokasi tercapai");
+        if ((recentRes.rows[0]?.cnt ?? 0) >= 3) throw new PublicError(429, "Batas 3 tes per jam per lokasi tercapai");
       } catch (e) {
         if (e.message.includes("Batas 3 tes")) throw e;
         // ignore if table not exists yet
@@ -1536,7 +1753,7 @@ async function createPostgresStore() {
         const offset = Number(opts.offset ?? 0);
         const result = await pool.query(
           `SELECT
-             st.*,
+             ${speedTestColumns},
              u_tester.role AS tested_by_role,
              u_tester.is_trusted AS tested_by_is_trusted
            FROM speed_tests st
@@ -1547,66 +1764,28 @@ async function createPostgresStore() {
         );
         const countRes = await pool.query(`SELECT COUNT(*)::int as total FROM speed_tests WHERE place_id = $1`, [placeId]);
         const data = result.rows.map(mapSpeedRow);
-        // 30d stats
-        const statsRes = await pool.query(
-          `SELECT COUNT(*)::int as count, ROUND(AVG(download_mbps)::numeric,1) as avg_download, ROUND(AVG(upload_mbps)::numeric,1) as avg_upload, ROUND(AVG(ping_ms)::numeric,1) as avg_ping, ROUND(AVG(jitter_ms)::numeric,1) as avg_jitter FROM speed_tests WHERE place_id = $1 AND created_at > NOW() - INTERVAL '30 days'`,
-          [placeId],
-        );
-        const overallRes = await pool.query(
-          `SELECT COUNT(*)::int as count, ROUND(AVG(download_mbps)::numeric,1) as avg_download, ROUND(AVG(upload_mbps)::numeric,1) as avg_upload, ROUND(AVG(ping_ms)::numeric,1) as avg_ping, ROUND(AVG(jitter_ms)::numeric,1) as avg_jitter, MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = $1`,
-          [placeId],
-        );
-        const stats = {
-          count: Number(statsRes.rows[0]?.count ?? 0),
-          avg_download: statsRes.rows[0]?.avg_download != null ? Number(statsRes.rows[0].avg_download) : null,
-          avg_upload: statsRes.rows[0]?.avg_upload != null ? Number(statsRes.rows[0].avg_upload) : null,
-          avg_ping: statsRes.rows[0]?.avg_ping != null ? Number(statsRes.rows[0].avg_ping) : null,
-          avg_jitter: statsRes.rows[0]?.avg_jitter != null ? Number(statsRes.rows[0].avg_jitter) : null,
-          total: Number(countRes.rows[0]?.total ?? 0),
-          last_test_at: overallRes.rows[0]?.last_test_at ?? null,
-        };
-        return { data, total: Number(countRes.rows[0]?.total ?? 0), stats };
+        return { data, total: countRes.rows[0].total, stats: await loadSpeedStats(placeId) };
       } catch (e) {
         console.error("[db] listSpeedTests fallback:", e.message);
         return { data: [], total: 0, stats: { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null } };
       }
     },
     async getSpeedStats(placeId) {
-      try {
-        const statsRes = await pool.query(
-          `SELECT COUNT(*)::int as count, ROUND(AVG(download_mbps)::numeric,1) as avg_download, ROUND(AVG(upload_mbps)::numeric,1) as avg_upload, ROUND(AVG(ping_ms)::numeric,1) as avg_ping, ROUND(AVG(jitter_ms)::numeric,1) as avg_jitter FROM speed_tests WHERE place_id = $1 AND created_at > NOW() - INTERVAL '30 days'`,
-          [placeId],
-        );
-        const overallRes = await pool.query(`SELECT COUNT(*)::int as total, MAX(created_at) as last_test_at FROM speed_tests WHERE place_id = $1`, [placeId]);
-        return {
-          count: Number(statsRes.rows[0]?.count ?? 0),
-          avg_download: statsRes.rows[0]?.avg_download != null ? Number(statsRes.rows[0].avg_download) : null,
-          avg_upload: statsRes.rows[0]?.avg_upload != null ? Number(statsRes.rows[0].avg_upload) : null,
-          avg_ping: statsRes.rows[0]?.avg_ping != null ? Number(statsRes.rows[0].avg_ping) : null,
-          avg_jitter: statsRes.rows[0]?.avg_jitter != null ? Number(statsRes.rows[0].avg_jitter) : null,
-          total: Number(overallRes.rows[0]?.total ?? 0),
-          last_test_at: overallRes.rows[0]?.last_test_at ?? null,
-        };
-      } catch (e) {
-        console.error("[db] getSpeedStats fallback:", e.message);
-        return { count: 0, avg_download: null, avg_upload: null, avg_ping: null, avg_jitter: null, total: 0, last_test_at: null };
-      }
+      return loadSpeedStats(placeId);
     },
   };
 }
+
+export { createMemoryStore, createPostgresStore };
 
 export async function createStore(env) {
   // D1 binding takes precedence (Cloudflare Workers)
   const d1Binding = env?.DB ?? globalThis.DB;
   if (d1Binding) {
-    try {
-      const { createD1Store } = await import("./d1.js");
-      const d1Store = createD1Store(d1Binding);
-      await d1Store.initialize();
-      return d1Store;
-    } catch (e) {
-      console.error("[db] d1 failed, fallback:", e.message);
-    }
+    const { createD1Store } = await import("./d1.js");
+    const d1Store = createD1Store(d1Binding);
+    await d1Store.initialize();
+    return d1Store;
   }
   if (!process.env.DATABASE_URL) {
     const m = createMemoryStore();
@@ -1624,6 +1803,8 @@ export async function createStore(env) {
     await pgStore.initialize();
     return pgStore;
   } catch (e) {
+    // Di production, data contoh di memori akan terlihat seperti data yang hilang.
+    if (process.env.NODE_ENV === "production") throw e;
     console.error("[db] postgres failed, fallback to memory:", e.message);
     const m = createMemoryStore();
     await m.initialize();

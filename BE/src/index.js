@@ -3,81 +3,64 @@ import cors from "cors";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
 import express from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { isIP } from "node:net";
 import helmet from "helmet";
 import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import { createStore } from "./db.js";
-import { createGooglePlaces, isGooglePlaceId } from "./googlePlaces.js";
+import { PublicError } from "./errors.js";
+import { checkEnv, positiveNumber } from "./env.js";
+import { createGooglePlaces } from "./googlePlaces.js";
+import { INLINE_IMAGE_HEADERS, decodeInlineImage, linkInlineImage } from "./images.js";
 import {
+  adminReviews,
+  adminSubmissions,
   publicPlaceDetail,
   publicPlaceSummary,
+  publicReviews,
   publicSpeedTests,
   stripPrivate,
 } from "./publicView.js";
 import {
+  googlePlaceSchema,
+  haversineMeters,
+  moderationSchema,
+  parseBoolean,
+  parseId,
+  parseJson,
+  parseLimit,
+  parseOffset,
+  parseSpeedTest,
+  placeSubmissionSchema,
+  reviewSchema,
+  userUpdateSchema,
+  wifiCredentialSchema,
+  wifiRatingSchema,
+} from "./requestSchemas.js";
+import {
+  ADMIN_SESSION_MAX_AGE_SECONDS,
   SESSION_MAX_AGE_SECONDS,
+  createAdminSession,
   createSessionToken,
+  readAdminSession,
   readSessionToken,
   safeEqual,
+  sessionExpiry,
+  sessionFingerprint,
 } from "./session.js";
 
 dotenv.config();
 
 const isProduction = process.env.NODE_ENV === "production";
 
-function validateEnv() {
-  const warnings = [];
-  const errors = [];
-
-  if (!process.env.ADMIN_TOKEN?.trim()) {
-    if (isProduction) {
-      errors.push(
-        "ADMIN_TOKEN tidak diset — admin akan nonaktif di production",
-      );
-    } else {
-      warnings.push(
-        "ADMIN_TOKEN tidak diset — endpoint admin terbuka di development",
-      );
-    }
-  }
-
-  if (
-    !process.env.GOOGLE_CLIENT_ID?.trim() &&
-    !process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim()
-  ) {
-    warnings.push("GOOGLE_CLIENT_ID tidak diset — login Google akan nonaktif");
-  }
-
-  if (!process.env.SESSION_SECRET?.trim()) {
-    const message =
-      "SESSION_SECRET tidak diset — memakai kunci acak, semua login hilang setiap restart";
-    if (isProduction) {
-      errors.push(message);
-    } else {
-      warnings.push(message);
-    }
-  }
-
-  if (isProduction && !process.env.DATABASE_URL) {
-    warnings.push(
-      "DATABASE_URL tidak diset — pakai in-memory store (data tidak persisten)",
-    );
-  }
-
-  if (process.env.CORS_ORIGIN === "true" && isProduction) {
-    warnings.push("CORS_ORIGIN=true di production — semua origin diizinkan");
-  }
-
-  if (warnings.length) {
-    console.warn("[env]", warnings.join("; "));
-  }
-  if (errors.length) {
-    console.error("[env]", errors.join("; "));
-  }
+const envCheck = checkEnv(process.env);
+if (envCheck.warnings.length) console.warn("[env]", envCheck.warnings.join("; "));
+if (envCheck.errors.length) console.error("[env]", envCheck.errors.join("; "));
+if (envCheck.fatal.length) {
+  console.error("[env] Server tidak dijalankan:", envCheck.fatal.join("; "));
+  process.exit(1);
 }
-
-validateEnv();
 
 // Force in-memory store for tests to avoid external DB dependencies
 if (process.env.NODE_ENV === "test") {
@@ -85,14 +68,18 @@ if (process.env.NODE_ENV === "test") {
 }
 
 const app = express();
-app.set("trust proxy", 1);
+// Hanya diisi kalau server ini berada tepat di belakang reverse proxy. Permintaan
+// dari FE dikenali lewat INTERNAL_API_KEY, bukan lewat X-Forwarded-For.
+app.set("trust proxy", positiveNumber(process.env.TRUST_PROXY_HOPS, 0));
 const store = await createStore();
 const port = Number(process.env.PORT ?? 8787);
 const googlePlaces = createGooglePlaces({
   apiKey: process.env.GOOGLE_PLACES_API_KEY,
-  dailyPhotoLimit: Number(process.env.GOOGLE_PHOTOS_DAILY_LIMIT || 30),
+  dailyPhotoLimit: positiveNumber(process.env.GOOGLE_PHOTOS_DAILY_LIMIT, 30),
 });
 const adminToken = process.env.ADMIN_TOKEN?.trim();
+const internalApiKey = process.env.INTERNAL_API_KEY?.trim();
+const maxSpeedTestDistance = positiveNumber(process.env.SPEEDTEST_MAX_DISTANCE_M, 150);
 const googleClientId =
   process.env.GOOGLE_CLIENT_ID?.trim() ||
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim();
@@ -103,9 +90,20 @@ const defaultCorsOrigin = isProduction ? false : true;
 const sessionSecret =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
 
-function readSession(request) {
-  return readSessionToken(sessionSecret, request.cookies?.session);
+/** Session yang masih berlaku: tanda tangannya benar dan belum dipakai logout. */
+async function activeSession(token, read) {
+  const session = typeof token === "string" ? read(token) : null;
+  if (!session) return null;
+  return (await store.isSessionRevoked(sessionFingerprint(token))) ? null : session;
 }
+
+async function endSession(token, read) {
+  const session = typeof token === "string" ? read(token) : null;
+  if (session) await store.revokeSession(sessionFingerprint(token), sessionExpiry(session));
+}
+
+const readUserToken = (token) => readSessionToken(sessionSecret, token);
+const readAdminToken = (token) => readAdminSession(sessionSecret, adminToken, token);
 
 // ── OAuth client ──────────────────────────────────
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
@@ -118,274 +116,34 @@ const oauthClient =
       )
     : null;
 
-const categoryOptions = [
-  "Cafe / Coffee Shop",
-  "Coworking Space",
-  "Library",
-  "Campus Lounge",
-  "Restaurant",
-  "Rest Area",
-];
-
-// null = lepas tautan ke Google Maps.
-const googlePlaceSchema = z.object({
-  googlePlaceId: z.string().refine(isGooglePlaceId, "Place ID tidak valid").nullable(),
-});
-
-const bandOptions = ["2.4GHz", "5GHz", "6GHz", "auto"] ;
-
-const placeSubmissionSchema = z
-  .object({
-    name: z.string().min(3).max(120),
-    category: z.enum(categoryOptions),
-    address: z.string().min(6).max(180),
-    district: z.string().min(2).max(80),
-    latitude: z.number().min(-90).max(90).nullable().optional(),
-    longitude: z.number().min(-180).max(180).nullable().optional(),
-    wifiAvailable: z.boolean().default(true),
-    wifiAccessType: z.string().max(80).optional().nullable(),
-    wifiPassword: z.string().max(80).optional().nullable(),
-    wifiSsid: z.string().max(32).optional().nullable(),
-    wifiBand: z.enum(bandOptions).optional().nullable(),
-    isHype: z.boolean().optional(),
-    passwordSource: z.string().max(80).optional().nullable(),
-    accessNotes: z.string().max(220).optional().nullable(),
-    wifiSpeedMbps: z.number().min(0).max(1000).nullable().optional(),
-    uploadMbps: z.number().min(0).max(1000).nullable().optional(),
-    pingMs: z.number().int().min(0).max(1000).nullable().optional(),
-    hasPowerOutlets: z.boolean().default(false),
-    open24Hours: z.boolean().default(false),
-    quietZone: z.boolean().default(false),
-    ambienceLabel: z.string().max(40).optional().nullable(),
-    mapContext: z.string().max(180).optional().nullable(),
-    operatingHours: z.string().max(180).optional().nullable(),
-    imageTone: z.string().max(40).optional().nullable(),
-    imageUrl: z
-      .union([
-        z.string().url().max(500),
-        z.string().startsWith("data:image/").max(900_000),
-        z.literal(""),
-        z.null(),
-      ])
-      .optional(),
-    submitterName: z.string().min(2).max(80),
-    submitterEmail: z
-      .union([z.string().email().max(120), z.literal(""), z.null()])
-      .optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.wifiPassword && !value.passwordSource) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "password_source wajib saat password WiFi diisi",
-        path: ["passwordSource"],
-      });
-    }
-  });
-
-const reviewSchema = z.object({
-  placeId: z.number().int().positive(),
-  authorName: z.string().min(2).max(80),
-  authorEmail: z.string().email().max(120),
-  reviewTitle: z.string().min(4).max(100),
-  ratingSpeed: z.number().int().min(1).max(5),
-  ratingComfort: z.number().int().min(1).max(5),
-  imageUrl: z
-    .union([
-      z.string().url().max(500),
-      z.string().startsWith("data:image/").max(900_000),
-      z.literal(""),
-      z.null(),
-    ])
-    .optional(),
-  comment: z.string().min(12).max(400),
-});
-
-const moderationSchema = z.object({
-  status: z.enum(["approved", "rejected"]),
-});
-
-const userUpdateSchema = z
-  .object({
-    role: z.enum(["admin", "member"]).optional(),
-    isTrusted: z.boolean().optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.role === "admin" && value.isTrusted === true) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Admin tidak perlu di-flag trusted",
-        path: ["isTrusted"],
-      });
-    }
-  });
-
-const wifiCredentialSchema = z
-  .object({
-    placeId: z.number().int().positive(),
-    ssid: z.string().min(1).max(32),
-    password: z.string().max(80).optional().nullable(),
-    band: z.enum(bandOptions).optional().nullable(),
-    passwordSource: z.string().max(80).optional().nullable(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.password && !value.passwordSource) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "password_source wajib saat password diisi",
-        path: ["passwordSource"],
-      });
-    }
-  });
-
-const wifiRatingSchema = z.object({
-  credentialId: z.number().int().positive(),
-  rating: z.number().int().min(1).max(5),
-  comment: z.string().min(12).max(400).optional().nullable(),
-});
-
-const speedTestSchema = z.object({
-  downloadMbps: z.number().min(0).max(1000),
-  uploadMbps: z.number().min(0).max(1000).nullable().optional(),
-  pingMs: z.number().int().min(0).max(1000).nullable().optional(),
-  jitterMs: z.number().min(0).max(1000).nullable().optional(),
-  loadedLatencyMs: z.number().int().min(0).max(1000).nullable().optional(),
-  packetLoss: z.number().min(0).max(1).nullable().optional(),
-  durationMs: z.number().int().min(100).max(120000).nullable().optional(),
-  rawSummary: z.any().nullable().optional(),
-  claimedSsid: z.string().min(1).max(32),
-  userLatitude: z.number().min(-90).max(90),
-  userLongitude: z.number().min(-180).max(180),
-  accuracyM: z.number().min(0).max(10000).nullable().optional(),
-  verifyToken: z.string().max(500).nullable().optional(),
-});
-
-// haversine helpers for geofence (mirrors src/lib/geo.js)
-function haversineMeters(lat1, lng1, lat2, lng2) {
-  const toRad = (d) => (d * Math.PI) / 180;
-  const R = 6371000;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-    Math.sin(dLng / 2) * Math.sin(dLng / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
-const SPEEDTEST_MAX_DISTANCE_M = Number(process.env.SPEEDTEST_MAX_DISTANCE_M ?? 150);
-
-function parseBoolean(value, defaultValue = false) {
-  if (value === undefined) {
-    return defaultValue;
-  }
-
-  if (typeof value === "boolean") {
-    return value;
-  }
-
-  return String(value).toLowerCase() === "true";
-}
-
-function cleanNullableString(value) {
-  if (typeof value !== "string") {
-    return value ?? null;
-  }
-
-  const cleaned = value.trim().replace(/\s+/g, " ");
-  return cleaned.length ? cleaned : null;
-}
-
-function parseJson(schema, body) {
-  return schema.parse({
-    ...body,
-    wifiPassword: cleanNullableString(body.wifiPassword),
-    wifiSsid: cleanNullableString(body.wifiSsid),
-    wifiBand: cleanNullableString(body.wifiBand),
-    passwordSource: cleanNullableString(body.passwordSource),
-    wifiAccessType: cleanNullableString(body.wifiAccessType),
-    accessNotes: cleanNullableString(body.accessNotes),
-    ambienceLabel: cleanNullableString(body.ambienceLabel),
-    mapContext: cleanNullableString(body.mapContext),
-    operatingHours: cleanNullableString(body.operatingHours),
-    imageTone: cleanNullableString(body.imageTone),
-    imageUrl: cleanNullableString(body.imageUrl),
-    submitterEmail: cleanNullableString(body.submitterEmail),
-    ssid: cleanNullableString(body.ssid),
-    password: cleanNullableString(body.password),
-    band: cleanNullableString(body.band),
-    comment: cleanNullableString(body.comment),
-  });
-}
-
-function parseLimit(value, defaultValue = 100) {
-  if (value === undefined) {
-    return defaultValue;
-  }
-
-  const parsed = Number(value);
-
-  if (!Number.isFinite(parsed)) {
-    return defaultValue;
-  }
-
-  return Math.min(Math.max(Math.trunc(parsed), 1), 100);
-}
-
-function parseOffset(value, defaultValue = 0) {
-  if (value === undefined) {
-    return defaultValue;
-  }
-
-  const parsed = Number(value);
-
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return defaultValue;
-  }
-
-  return Math.trunc(parsed);
-}
-
-// Cookie httpOnly diperiksa dulu, lalu header Authorization.
-function hasAdminToken(request) {
-  if (!adminToken) return false;
-  const authHeader = request.get("authorization") ?? "";
-  const headerToken = authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : "";
-  return safeEqual(request.cookies?.admin_session || headerToken, adminToken);
+function hasAdminHeader(request) {
+  const header = request.get("authorization") ?? "";
+  return Boolean(adminToken) && header.startsWith("Bearer ") && safeEqual(header.slice(7).trim(), adminToken);
 }
 
 // Tempat yang belum disetujui hanya boleh dilihat admin.
 async function findVisiblePlace(request) {
-  const place = await store.getPlaceById(Number(request.params.id), {
-    isAuthenticated: Boolean(readSession(request)),
+  const place = await store.getPlaceById(request.params.id, {
+    isAuthenticated: Boolean(request.session),
   });
   if (!place) return null;
-  return place.status === "approved" || hasAdminToken(request) ? place : null;
+  return place.status === "approved" || request.isAdmin ? place : null;
 }
 
 function requireAdmin(request, response, next) {
   if (!adminToken) {
-    if (isProduction) {
-      response.status(503).json({ error: "Admin access is not configured" });
-      return;
-    }
-
-    next();
+    response.status(503).json({ error: "Admin access is not configured" });
     return;
   }
-
-  if (!hasAdminToken(request)) {
+  if (!request.isAdmin) {
     response.status(401).json({ error: "Unauthorized" });
     return;
   }
-
   next();
 }
 
-async function requireGoogleUser(request, response, next) {
-  const user = readSession(request);
+function requireGoogleUser(request, response, next) {
+  const user = request.session;
   if (!user) {
     response.status(401).json({ error: "Login required" });
     return;
@@ -426,82 +184,126 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json({ limit: "2mb" }));
-
 // Request logging
 app.use((request, response, next) => {
   const start = Date.now();
   response.on("finish", () => {
     const duration = Date.now() - start;
     if (request.method !== "OPTIONS") {
-      console.log(
-        `${request.method} ${request.originalUrl} ${response.statusCode} ${duration}ms`,
-      );
+      // Query login Google berisi kode sekali pakai, jadi tidak ikut dicatat.
+      const url = request.originalUrl.startsWith("/api/auth/") ? request.path : request.originalUrl;
+      console.log(`${request.method} ${url} ${response.statusCode} ${duration}ms`);
     }
   });
   next();
 });
 
-// CSRF protection for state-changing endpoints
-function csrfCheck(request, response, next) {
-  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-    next();
-    return;
-  }
+// Permintaan dari server Next membawa INTERNAL_API_KEY dan alamat pengunjungnya.
+// Tanpa kunci itu, alamat diambil dari koneksi supaya tidak bisa dipalsukan.
+app.use((request, _response, next) => {
+  const key = request.get("x-internal-key");
+  request.isInternal = Boolean(internalApiKey && key) && safeEqual(key, internalApiKey);
+  const forwarded = request.isInternal ? request.get("x-client-ip") : request.ip;
+  request.clientIp = isIP(forwarded ?? "") ? forwarded : null;
+  // Render halaman yang hasilnya disimpan Next tidak mewakili satu pengunjung.
+  request.isSharedRender = request.isInternal && !forwarded;
+  next();
+});
 
-  if (!isProduction) {
-    next();
-    return;
-  }
-
-  const origin = request.get("origin") ?? "";
-  const xRequestedWith = request.get("x-requested-with") ?? "";
-  const allowedOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-
-  if (!origin && !xRequestedWith && request.is("application/json")) {
-    next();
-    return;
-  }
-
-  if (origin && allowedOrigins.length > 0) {
-    if (allowedOrigins.includes(origin)) {
-      next();
-      return;
-    }
-    response.status(403).json({ error: "CSRF check failed — origin not allowed" });
-    return;
-  }
-
-  if (origin || xRequestedWith) {
-    next();
-    return;
-  }
-
-  response.status(403).json({ error: "CSRF check failed" });
+function clientKey(request) {
+  return request.clientIp ? ipKeyGenerator(request.clientIp) : "unknown";
 }
 
-const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
+function limiter(options) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: clientKey,
+    validate: { xForwardedForHeader: false },
+    ...options,
+  });
+}
+
+const generalLimiter = limiter({
+  max: positiveNumber(process.env.RATE_LIMIT_MAX, 300),
+  // Logout harus selalu bisa, juga saat batas sudah habis.
+  skip: (request) => request.isSharedRender || request.path === "/api/auth/logout",
   message: { error: "Too many requests, please try again later" },
 });
 
-const mutationLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
+// Dihitung per akun, supaya pengguna di WiFi yang sama tidak saling menghabiskan jatah.
+const mutationLimiter = limiter({
   max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
+  keyGenerator: (request) =>
+    request.session?.email ? `user:${request.session.email}` : clientKey(request),
   message: { error: "Too many submissions, please try again later" },
 });
 
-app.use(cookieParser());
+const adminAttempt = {
+  skip: (request) => request.path !== "/api/admin/login" && !request.get("authorization"),
+  requestWasSuccessful: (_request, response) => response.statusCode !== 401,
+  skipSuccessfulRequests: true,
+  message: { error: "Terlalu banyak percobaan token admin, coba lagi nanti" },
+};
+const adminLimiters = [
+  limiter({ ...adminAttempt, max: 10 }),
+  // Batas gabungan, untuk tebakan yang disebar dari banyak alamat.
+  limiter({ ...adminAttempt, max: 200, keyGenerator: () => "all" }),
+];
+
+const allowedOrigins = new Set(
+  [...(process.env.CORS_ORIGIN ?? "").split(","), process.env.NEXT_PUBLIC_SITE_URL ?? ""]
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter(Boolean),
+);
+
+// CSRF: browser selalu mengirim Origin saat menulis, jadi harus dari web kita sendiri.
+function csrfCheck(request, response, next) {
+  if (!isProduction || ["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+    next();
+    return;
+  }
+  const origin = request.get("origin");
+  const isBrowserSession = Boolean(request.cookies?.session || request.cookies?.admin_session);
+  if (origin ? allowedOrigins.has(origin) : !isBrowserSession) {
+    next();
+    return;
+  }
+  response.status(403).json({ error: "CSRF check failed" });
+}
+
 app.use(generalLimiter);
+app.use(adminLimiters);
+app.use(express.json({ limit: "512kb" }));
+app.use(cookieParser());
+app.use("/api", csrfCheck);
+app.use("/api", async (request, _response, next) => {
+  try {
+    request.session = await activeSession(request.cookies?.session, readUserToken);
+    request.isAdmin =
+      hasAdminHeader(request) ||
+      Boolean(await activeSession(request.cookies?.admin_session, readAdminToken));
+  } catch (error) {
+    // Kalau catatan logout tidak bisa dibaca, anggap belum login.
+    console.error("[session] pemeriksaan gagal:", error.message);
+    request.session = null;
+    request.isAdmin = hasAdminHeader(request);
+  }
+  next();
+});
+
+for (const name of ["id", "credId"]) {
+  app.param(name, (request, response, next, value) => {
+    const id = parseId(value);
+    if (id === null) {
+      response.status(404).json({ error: "Not found" });
+      return;
+    }
+    request.params[name] = id;
+    next();
+  });
+}
 
 // Respons API bisa berbeda per pengguna, jadi tidak boleh disimpan cache bersama.
 app.use("/api", (_request, response, next) => {
@@ -517,7 +319,7 @@ app.get("/api/health", async (_request, response) => {
   });
 });
 
-app.post("/api/admin/login", csrfCheck, (request, response) => {
+app.post("/api/admin/login", (request, response) => {
   if (!adminToken) {
     response.status(503).json({ error: "Admin access is not configured" });
     return;
@@ -530,15 +332,21 @@ app.post("/api/admin/login", csrfCheck, (request, response) => {
     return;
   }
 
-  response.cookie("admin_session", token, {
+  response.cookie("admin_session", createAdminSession(sessionSecret, adminToken), {
     httpOnly: true,
     secure: isProduction,
     sameSite: "lax",
-    maxAge: 24 * 60 * 60 * 1000,
+    maxAge: ADMIN_SESSION_MAX_AGE_SECONDS * 1000,
     path: "/",
   });
 
   response.json({ message: "Admin session created" });
+});
+
+app.post("/api/admin/logout", async (request, response) => {
+  await endSession(request.cookies?.admin_session, readAdminToken);
+  response.clearCookie("admin_session", { path: "/" });
+  response.json({ ok: true });
 });
 
 // ── OAuth 2.0 ─────────────────────────────────────
@@ -630,7 +438,7 @@ app.get("/api/auth/google/callback", async (request, response, next) => {
 });
 
 app.get("/api/auth/me", (request, response) => {
-  const user = readSession(request);
+  const user = request.session;
   if (!user) {
     response.json({ user: null });
     return;
@@ -646,7 +454,8 @@ app.get("/api/auth/me", (request, response) => {
   });
 });
 
-app.post("/api/auth/logout", (_request, response) => {
+app.post("/api/auth/logout", async (request, response) => {
+  await endSession(request.cookies?.session, readUserToken);
   response.clearCookie("session", { path: "/" });
   response.json({ ok: true });
 });
@@ -659,7 +468,7 @@ app.get(
       const submissions = await store.listUserSubmissions(
         request.googleUser.email,
       );
-      response.json({ data: submissions });
+      response.json({ data: submissions.map((place) => publicPlaceSummary(place, { isAuthenticated: true })) });
     } catch (error) {
       next(error);
     }
@@ -672,7 +481,7 @@ app.get(
   async (request, response, next) => {
     try {
       const reviews = await store.listUserReviews(request.googleUser.email);
-      response.json({ data: reviews });
+      response.json({ data: publicReviews(reviews) });
     } catch (error) {
       next(error);
     }
@@ -690,13 +499,13 @@ app.get("/api/places", async (request, response, next) => {
       open24: parseBoolean(request.query.open24),
       wifiAvailable: parseBoolean(request.query.wifi, true),
       // Selain admin, hanya tempat yang sudah disetujui yang boleh dilihat.
-      status: hasAdminToken(request) ? request.query.status : "approved",
+      status: request.isAdmin ? request.query.status : "approved",
       limit: parseLimit(request.query.limit),
       offset: parseOffset(request.query.offset),
     };
 
     const result = await store.listPlaces(filters);
-    const isAuthenticated = Boolean(readSession(request));
+    const isAuthenticated = Boolean(request.session);
     response.json({
       data: result.places.map((place) =>
         publicPlaceSummary(place, { isAuthenticated }),
@@ -714,7 +523,7 @@ app.get("/api/places", async (request, response, next) => {
 
 app.get("/api/places/:id", async (request, response, next) => {
   try {
-    const isAuth = Boolean(readSession(request));
+    const isAuth = Boolean(request.session);
     const place = await findVisiblePlace(request);
 
     if (!place) {
@@ -745,7 +554,7 @@ app.get("/api/places/:id/google-photo", async (request, response, next) => {
     let photo = null;
     if (place.google_place_id && !place.image_url) {
       try {
-        photo = await googlePlaces.getPhoto(place.google_place_id, place.name);
+        photo = await googlePlaces.getPhoto(place.google_place_id, place.name, clientKey(request));
       } catch (error) {
         console.error("[google-places] foto gagal:", error.message);
       }
@@ -756,16 +565,48 @@ app.get("/api/places/:id/google-photo", async (request, response, next) => {
   }
 });
 
+app.get("/api/places/:id/reviews", async (request, response) => {
+  const place = await findVisiblePlace(request);
+  if (!place) {
+    response.status(404).json({ error: "Place not found" });
+    return;
+  }
+  const result = await store.listReviews(place.id, {
+    limit: parseLimit(request.query.limit, 20),
+    offset: parseOffset(request.query.offset),
+  });
+  response.json({ data: publicReviews(result.data), meta: { source: store.mode, total: result.total } });
+});
+
+// Foto kiriman pengguna yang tersimpan sebagai data: di database.
+function sendInlineImage(request, response, record) {
+  const visible = record && (record.status === "approved" || request.isAdmin);
+  const image = visible ? decodeInlineImage(record.image_url) : null;
+  if (!image) {
+    response.status(404).json({ error: "Image not found" });
+    return;
+  }
+  response.set(INLINE_IMAGE_HEADERS).type(image.type).send(image.bytes);
+}
+
+app.get("/api/places/:id/image", async (request, response) => {
+  sendInlineImage(request, response, await store.getPlaceImage(request.params.id));
+});
+
+app.get("/api/reviews/:id/image", async (request, response) => {
+  sendInlineImage(request, response, await store.getReviewImage(request.params.id));
+});
+
 // ── Wifi credentials per place ─────────────────────
 app.get("/api/places/:id/wifi", async (request, response, next) => {
   try {
-    const placeId = Number(request.params.id);
+    const placeId = request.params.id;
     const place = await findVisiblePlace(request);
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
     }
-    const isAuth = Boolean(readSession(request));
+    const isAuth = Boolean(request.session);
     const result = await store.listWifiCredentials(placeId, {
       isAuthenticated: isAuth,
       limit: parseLimit(request.query.limit, 50),
@@ -779,7 +620,7 @@ app.get("/api/places/:id/wifi", async (request, response, next) => {
 
 app.post("/api/places/:id/wifi", mutationLimiter, requireGoogleUser, async (request, response, next) => {
   try {
-    const placeId = Number(request.params.id);
+    const placeId = request.params.id;
     const parsed = parseJson(wifiCredentialSchema, { ...request.body, placeId });
     const cred = await store.createWifiCredential({
       placeId,
@@ -798,7 +639,7 @@ app.post("/api/places/:id/wifi", mutationLimiter, requireGoogleUser, async (requ
 
 app.post("/api/wifi/:credId/ratings", mutationLimiter, requireGoogleUser, async (request, response, next) => {
   try {
-    const parsed = parseJson(wifiRatingSchema, { ...request.body, credentialId: Number(request.params.credId) });
+    const parsed = parseJson(wifiRatingSchema, { ...request.body, credentialId: request.params.credId });
     const rating = await store.rateWifiCredential(parsed.credentialId, {
       raterName: request.googleUser.name,
       raterEmail: request.googleUser.email,
@@ -807,11 +648,6 @@ app.post("/api/wifi/:credId/ratings", mutationLimiter, requireGoogleUser, async 
     });
     response.status(201).json({ data: stripPrivate(rating), message: "Rating published" });
   } catch (error) {
-    // friendly duplicate message
-    if (error.message?.includes("sudah memberi rating")) {
-      response.status(409).json({ error: error.message });
-      return;
-    }
     next(error);
   }
 });
@@ -819,11 +655,7 @@ app.post("/api/wifi/:credId/ratings", mutationLimiter, requireGoogleUser, async 
 // ── Speedtest (Cloudflare) ───────────────────────
 app.get("/api/places/:id/speedtest", async (request, response, next) => {
   try {
-    const placeId = Number(request.params.id);
-    if (!Number.isFinite(placeId) || placeId <= 0) {
-      response.status(400).json({ error: "Invalid place id" });
-      return;
-    }
+    const placeId = request.params.id;
     // verify place exists
     const place = await findVisiblePlace(request);
     if (!place) {
@@ -836,7 +668,7 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
     });
     const data = publicSpeedTests(result.data, {
       isHype: Boolean(place.is_hype),
-      isAuthenticated: Boolean(readSession(request)),
+      isAuthenticated: Boolean(request.session),
     });
     response.json({ data, meta: { source: store.mode, total: result.total, stats: result.stats } });
   } catch (error) {
@@ -846,30 +678,12 @@ app.get("/api/places/:id/speedtest", async (request, response, next) => {
 
 app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async (request, response, next) => {
   try {
-    const placeId = Number(request.params.id);
-    if (!Number.isFinite(placeId) || placeId <= 0) {
-      response.status(400).json({ error: "Invalid place id" });
-      return;
-    }
-    const parsed = speedTestSchema.parse({
-      downloadMbps: request.body.downloadMbps ?? request.body.download_mbps,
-      uploadMbps: request.body.uploadMbps ?? request.body.upload_mbps,
-      pingMs: request.body.pingMs ?? request.body.ping_ms,
-      jitterMs: request.body.jitterMs ?? request.body.jitter_ms,
-      loadedLatencyMs: request.body.loadedLatencyMs ?? request.body.loaded_latency_ms,
-      packetLoss: request.body.packetLoss ?? request.body.packet_loss,
-      durationMs: request.body.durationMs ?? request.body.duration_ms,
-      rawSummary: request.body.rawSummary ?? request.body.raw_summary ?? null,
-      claimedSsid: request.body.claimedSsid ?? request.body.claimed_ssid,
-      userLatitude: request.body.userLatitude ?? request.body.user_latitude,
-      userLongitude: request.body.userLongitude ?? request.body.user_longitude,
-      accuracyM: request.body.accuracyM ?? request.body.accuracy_m,
-      verifyToken: request.body.verifyToken ?? request.body.verify_token ?? null,
-    });
+    const placeId = request.params.id;
+    const parsed = parseSpeedTest(request.body);
 
     // ── Geofence + SSID strict hygiene ──────────────────
     const placeForCheck = await store.getPlaceById(placeId, { isAuthenticated: true });
-    if (!placeForCheck) {
+    if (placeForCheck?.status !== "approved") {
       response.status(404).json({ error: "Place not found" });
       return;
     }
@@ -895,7 +709,7 @@ app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async 
       response.status(403).json({ error: `SSID tidak terdaftar untuk lokasi ini. Pilih salah satu: ${approvedSsids.join(", ")}` });
       return;
     }
-    // Geofence: user must be within SPEEDTEST_MAX_DISTANCE_M
+    // Geofence: user must be within maxSpeedTestDistance
     const distM = haversineMeters(
       Number(placeForCheck.latitude),
       Number(placeForCheck.longitude),
@@ -906,18 +720,24 @@ app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async 
       response.status(400).json({ error: "Koordinat user tidak valid" });
       return;
     }
-    if (distM > SPEEDTEST_MAX_DISTANCE_M) {
+    if (parsed.accuracyM != null && parsed.accuracyM > maxSpeedTestDistance) {
       response.status(403).json({
-        error: `Di luar jangkauan (${Math.round(distM)}m > ${SPEEDTEST_MAX_DISTANCE_M}m). Mendekat ke lokasi untuk speedtest.`,
+        error: `Lokasi kurang akurat (±${Math.round(parsed.accuracyM)}m). Aktifkan GPS atau pindah ke dekat jendela, lalu coba lagi.`,
+      });
+      return;
+    }
+    if (distM > maxSpeedTestDistance) {
+      response.status(403).json({
+        error: `Di luar jangkauan (${Math.round(distM)}m > ${maxSpeedTestDistance}m). Mendekat ke lokasi untuk speedtest.`,
         distance: Math.round(distM),
-        maxDistance: SPEEDTEST_MAX_DISTANCE_M,
+        maxDistance: maxSpeedTestDistance,
       });
       return;
     }
     // optional future: verifyToken from router hardware
     // if (parsed.verifyToken) { ... HMAC verify ... }
 
-    const ipRaw = request.ip ?? request.headers["x-forwarded-for"] ?? "";
+    const ipRaw = request.clientIp;
     const ipHash = ipRaw ? crypto.createHash("sha256").update(String(ipRaw)).digest("hex").slice(0, 16) : null;
     const record = await store.createSpeedTest(
       {
@@ -942,10 +762,6 @@ app.post("/api/places/:id/speedtest", mutationLimiter, requireGoogleUser, async 
     );
     response.status(201).json({ data: stripPrivate(record), message: "Speedtest tercatat" });
   } catch (error) {
-    if (error.message?.includes("Batas 3 tes")) {
-      response.status(429).json({ error: error.message });
-      return;
-    }
     next(error);
   }
 });
@@ -964,7 +780,7 @@ app.post(
       const submission = await store.createPlaceSubmission(parsed);
 
       response.status(201).json({
-        data: stripPrivate(submission),
+        data: publicPlaceSummary(submission, { isAuthenticated: true }),
         message: "Spot submitted for moderation",
       });
     } catch (error) {
@@ -984,11 +800,11 @@ app.post(
         authorName: request.googleUser.name,
         authorEmail: request.googleUser.email,
       });
-      const review = await store.createReview(parsed);
+      const { review, updated } = await store.saveReview(parsed);
 
-      response.status(201).json({
-        data: stripPrivate(review),
-        message: "Review published",
+      response.status(updated ? 200 : 201).json({
+        data: publicReviews([review])[0],
+        message: updated ? "Review updated" : "Review published",
       });
     } catch (error) {
       next(error);
@@ -1001,7 +817,7 @@ app.get(
   requireAdmin,
   async (_request, response, next) => {
     try {
-      const data = await store.listAdminSubmissions();
+      const data = adminSubmissions(await store.listAdminSubmissions());
       response.json({
         data,
         meta: {
@@ -1023,10 +839,10 @@ app.get("/api/admin/wifi", requireAdmin, async (_request, response, next) => {
   }
 });
 
-app.patch("/api/admin/wifi/:id", csrfCheck, requireAdmin, async (request, response, next) => {
+app.patch("/api/admin/wifi/:id", requireAdmin, async (request, response, next) => {
   try {
     const parsed = moderationSchema.parse(request.body);
-    const updated = await store.updateWifiCredentialStatus(Number(request.params.id), parsed.status);
+    const updated = await store.updateWifiCredentialStatus(request.params.id, parsed.status);
     if (!updated) {
       response.status(404).json({ error: "Credential not found" });
       return;
@@ -1039,13 +855,12 @@ app.patch("/api/admin/wifi/:id", csrfCheck, requireAdmin, async (request, respon
 
 app.patch(
   "/api/admin/submissions/:id",
-  csrfCheck,
   requireAdmin,
   async (request, response, next) => {
     try {
       const parsed = moderationSchema.parse(request.body);
       const updated = await store.updateSubmissionStatus(
-        Number(request.params.id),
+        request.params.id,
         parsed.status,
       );
 
@@ -1055,7 +870,7 @@ app.patch(
       }
 
       response.json({
-        data: updated,
+        data: linkInlineImage(updated, "/api/places"),
         message: `Submission ${parsed.status}`,
       });
     } catch (error) {
@@ -1063,6 +878,23 @@ app.patch(
     }
   },
   );
+
+app.get("/api/admin/reviews", requireAdmin, async (request, response) => {
+  const result = await store.listAdminReviews({
+    limit: parseLimit(request.query.limit, 50),
+    offset: parseOffset(request.query.offset),
+  });
+  response.json({ data: adminReviews(result.data), meta: { source: store.mode, total: result.total } });
+});
+
+app.delete("/api/admin/reviews/:id", requireAdmin, async (request, response) => {
+  const placeId = await store.deleteReview(request.params.id);
+  if (!placeId) {
+    response.status(404).json({ error: "Review not found" });
+    return;
+  }
+  response.json({ data: { id: request.params.id, place_id: placeId }, message: "Review deleted" });
+});
 
 app.get("/api/admin/google-places", requireAdmin, async (_request, response, next) => {
   try {
@@ -1081,7 +913,7 @@ app.get("/api/admin/google-places/:id/candidates", requireAdmin, async (request,
       response.status(503).json({ error: "GOOGLE_PLACES_API_KEY belum diisi" });
       return;
     }
-    const place = await store.getPlaceById(Number(request.params.id), { isAuthenticated: true });
+    const place = await store.getPlaceById(request.params.id, { isAuthenticated: true });
     if (!place) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -1097,10 +929,10 @@ app.get("/api/admin/google-places/:id/candidates", requireAdmin, async (request,
   }
 });
 
-app.patch("/api/admin/google-places/:id", csrfCheck, requireAdmin, async (request, response, next) => {
+app.patch("/api/admin/google-places/:id", requireAdmin, async (request, response, next) => {
   try {
     const { googlePlaceId } = googlePlaceSchema.parse(request.body);
-    const updated = await store.setGooglePlaceId(Number(request.params.id), googlePlaceId);
+    const updated = await store.setGooglePlaceId(request.params.id, googlePlaceId);
     if (!updated) {
       response.status(404).json({ error: "Place not found" });
       return;
@@ -1126,13 +958,12 @@ app.get(
 
 app.patch(
   "/api/admin/users/:id",
-  csrfCheck,
   requireAdmin,
   mutationLimiter,
   async (request, response, next) => {
     try {
       const parsed = userUpdateSchema.parse(request.body);
-      const updated = await store.updateUser(Number(request.params.id), {
+      const updated = await store.updateUser(request.params.id, {
         role: parsed.role,
         isTrusted: parsed.isTrusted,
       });
@@ -1162,6 +993,18 @@ app.use((error, _request, response, next) => {
         message: issue.message,
       })),
     });
+    return;
+  }
+
+  // Pesan dari PublicError dan body-parser (JSON rusak, terlalu besar) bukan rahasia,
+  // tapi objek error body-parser membawa isi permintaan, jadi tidak dicatat.
+  if (error.status >= 400 && error.status < 500) {
+    const message =
+      error.type === "entity.parse.failed" ? "JSON tidak valid"
+      : error.type === "entity.too.large" ? "Kiriman terlalu besar"
+      : error instanceof PublicError ? error.message
+      : "Permintaan tidak valid";
+    response.status(error.status).json({ error: message });
     return;
   }
 
